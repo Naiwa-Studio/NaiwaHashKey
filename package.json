@@ -1,0 +1,35 @@
+{
+  "name": "naiwahashkey",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "description": "Free and open-source archive password recovery. Local processing, custom wordlists, privacy by design.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "build:worker": "node scripts/build-worker.mjs",
+    "preview": "vite preview",
+    "typecheck": "tsc -b --noEmit",
+    "test": "node tests/build-components.mjs && node --test tests/*.test.ts",
+    "worker": "node src/remote/worker.ts",
+    "mcp": "node src/mcp/server.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "@zip.js/zip.js": "^2.25.1",
+    "fflate": "^0.8.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "24.19.4",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "^0.28.2",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.0",
+    "vite": "^7.0.0"
+  }
+}

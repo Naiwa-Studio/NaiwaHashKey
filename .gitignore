@@ -1,0 +1,32 @@
+node_modules
+dist
+*.tsbuildinfo
+*.local
+.DS_Store
+
+# Local private development docs & notes (kept on disk, excluded from public repo)
+/docs/
+/private/
+/notes/
+
+# Private test archives, real wordlists, hashes, and recovery outputs
+/samples/
+/wordlists/
+*.testzip
+*.potfile
+*.hash
+*.dict
+*.wordlist
+*.log
+tests/.generated/
+
+# Tauri / Rust build artifacts & local binaries
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/
+
+# Environment variables & local credentials
+.env
+.env.*
+*.pem
+*.key

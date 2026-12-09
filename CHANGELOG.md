@@ -1,0 +1,32 @@
+# Changelog
+
+All notable user-facing changes to NaiwaHashKey are documented in this file.
+
+## [0.3.0] - 2026-12-09
+
+### Added
+- Default GPU acceleration (`-D 2 -w 3`) for local Hashcat and remote Linux GPU workers, with configurable CPU fallback and workload profiles (`1–4`).
+- Automatic local Hashcat detection from system `PATH`, portable `hashcat/` directory next to the desktop app, or bundled sidecar.
+- Zero-dependency self-hosted Linux GPU worker (`remote-worker/start.sh`) with SSH port forwarding (`127.0.0.1`), random Bearer token authentication, and live GPU telemetry.
+- Optional update notifications via read-only GitHub Releases checks.
+- Refreshed dark and light desktop interface, unified vector icons, and cross-platform app icons.
+
+### Fixed
+- Accurate GPU/CPU device parsing when Hashcat outputs both CUDA and OpenCL device lists.
+- Reliable child process and temporary file cleanup when jobs are cancelled or the desktop app exits.
+
+## [0.2.0]
+
+### Added
+- RAR5 (`13000`) and 7z (`11600`, including encrypted headers) hash extraction and local verification.
+- Mask, Brute-force, and Rules attack modes alongside Dictionary attacks.
+- Tauri desktop app support and `.hash` / `hashcat` / `john` command export.
+- Offline `stdio` MCP server (`npm run mcp`).
+
+## [0.1.0]
+
+### Added
+- Local ZIP (ZipCrypto, WinZip AES-128/192/256, ZIP64) inspection and hash extraction.
+- Offline browser Web Worker dictionary recovery with pause, resume, and cancel.
+- Custom wordlist import, paste, built-in common wordlists, and clue combination generator.
+- Local recovery history with optional plaintext redaction and dark/light themes.

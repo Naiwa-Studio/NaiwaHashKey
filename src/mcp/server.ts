@@ -1,0 +1,478 @@
+#!/usr/bin/env node
+import { constants as fsConstants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import process from "node:process";
+import { inspectArchive as defaultInspectArchive } from "../core/archive.ts";
+import { verifyCandidate as defaultVerifyCandidate } from "../core/crack/verify.ts";
+import { iterateAttackCandidates, estimateAttackKeyspace, parseMask, estimateBruteForce } from "../core/crack/generators.ts";
+import { BUILTIN_WORDLISTS } from "../core/wordlist.ts";
+import type { AttackSpec, ArchiveCrackTarget, RulePresetId } from "../core/types.ts";
+
+const PROTOCOL_VERSION = "2024-11-05";
+const MAX_JOBS = 4;
+const MAX_STORED_JOBS = 100;
+const MAX_INLINE_CANDIDATES = 200_000;
+const MAX_HISTORY = 100;
+const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_RPC_LINE_BYTES = 1024 * 1024;
+const MAX_CANDIDATE_CHARS = 4096;
+
+interface JsonRpcRequest { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: unknown }
+interface Job {
+  id: string;
+  status: "running" | "cancelling" | "found" | "exhausted" | "cancelled" | "error";
+  tried: number;
+  total: number;
+  startedAt: number;
+  fileName: string;
+  password?: string;
+  errorMessage?: string;
+  cancelRequested: boolean;
+  finished: boolean;
+}
+interface HistoryEntry { jobId: string; fileName: string; status: Job["status"]; tried: number; total: number; elapsedMs: number; password?: string }
+export interface McpServerOptions {
+  allowedRoot?: string;
+  verifyCandidate?: typeof defaultVerifyCandidate;
+  inspectArchive?: typeof defaultInspectArchive;
+}
+interface McpServerContext {
+  allowedRoot: string;
+  verifyCandidate: typeof defaultVerifyCandidate;
+  inspectArchive: typeof defaultInspectArchive;
+}
+
+const jobs = new Map<string, Job>();
+const history: HistoryEntry[] = [];
+let nextJob = 1;
+
+function rawErrorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+export function sanitizeMcpErrorMessage(message: string): string {
+  return message
+    .replaceAll(process.cwd(), "<工作目录>")
+    .replace(/\\\\[^\s"'`()]+/g, "<路径>")
+    .replace(/\b[A-Za-z]:[\\/][^\s"'`()]+/g, "<路径>")
+    .replace(/\/[^\s"'`()]+/g, "<路径>");
+}
+function errorMessage(error: unknown): string { return sanitizeMcpErrorMessage(rawErrorMessage(error)); }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+function asString(value: unknown): string | null { return typeof value === "string" && value ? value : null; }
+
+class BoundedFileSlice {
+  readonly type = "";
+  private readonly handle: FileHandle;
+  private readonly offset: number;
+  readonly size: number;
+  constructor(handle: FileHandle, offset: number, size: number) {
+    this.handle = handle;
+    this.offset = offset;
+    this.size = size;
+  }
+  slice(start = 0, end = this.size): Blob {
+    const from = start < 0 ? Math.max(this.size + start, 0) : Math.min(start, this.size);
+    const to = end < 0 ? Math.max(this.size + end, from) : Math.min(end, this.size);
+    return new BoundedFileSlice(this.handle, this.offset + from, Math.max(0, to - from)) as unknown as Blob;
+  }
+  async arrayBuffer(): Promise<ArrayBuffer> {
+    const out = new Uint8Array(this.size);
+    let done = 0;
+    while (done < this.size) {
+      const { bytesRead } = await this.handle.read(out, done, this.size - done, this.offset + done);
+      if (bytesRead === 0) throw new Error("文件读取不完整。");
+      done += bytesRead;
+    }
+    return out.buffer;
+  }
+  async bytes(): Promise<Uint8Array> { return new Uint8Array(await this.arrayBuffer()); }
+  async text(): Promise<string> { return new TextDecoder().decode(await this.arrayBuffer()); }
+  stream(): ReadableStream<Uint8Array> {
+    const promise = this.arrayBuffer();
+    return new ReadableStream({ async start(controller) { controller.enqueue(new Uint8Array(await promise)); controller.close(); } });
+  }
+}
+
+function pathInside(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+interface OpenedArchiveFile {
+  blob: Blob;
+  close(): Promise<void>;
+}
+
+async function openArchiveFile(path: string, context: McpServerContext): Promise<OpenedArchiveFile> {
+  if (!path || path.includes("\0")) throw new Error("file_path 无效。");
+  const root = resolve(context.allowedRoot);
+  const candidate = resolve(root, path);
+  if (!pathInside(root, candidate)) throw new Error("file_path 超出允许的工作目录范围。");
+  let handle: FileHandle | null = null;
+  try {
+    const realRoot = await realpath(root);
+    const before = await lstat(candidate);
+    if (before.isSymbolicLink() || !before.isFile()) throw new Error("file_path 必须指向普通文件，不允许符号链接、目录或设备文件。");
+    const canonical = await realpath(candidate);
+    if (!pathInside(realRoot, canonical)) throw new Error("file_path 超出允许的工作目录范围。");
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    handle = await open(candidate, fsConstants.O_RDONLY | noFollow);
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error("file_path 必须指向普通文件，不允许符号链接、目录或设备文件。");
+    if (stat.dev !== before.dev || stat.ino !== before.ino) throw new Error("file_path 在读取前发生了变化。");
+    if (stat.size > MAX_ARCHIVE_BYTES) throw new Error("压缩包超过 2 GiB MCP 安全上限。");
+    const openedHandle = handle;
+    return {
+      blob: new BoundedFileSlice(openedHandle, 0, stat.size) as unknown as Blob,
+      close: async () => { await openedHandle.close(); },
+    };
+  } catch (error) {
+    if (handle) await handle.close().catch(() => undefined);
+    if (error instanceof Error && (error.message.includes("file_path") || error.message.includes("压缩包超过"))) throw error;
+    throw new Error("无法读取 file_path 指定的普通文件。");
+  }
+}
+
+async function inspectFileArchive(path: string, context: McpServerContext) {
+  const opened = await openArchiveFile(path, context);
+  try {
+    return await context.inspectArchive(opened.blob, basename(path));
+  } finally {
+    await opened.close().catch(() => undefined);
+  }
+}
+
+async function extractHash(args: unknown, context: McpServerContext): Promise<Record<string, unknown>> {
+  if (!isRecord(args)) throw new Error("extract_hash 参数必须是对象。");
+  const path = asString(args.file_path);
+  if (!path) throw new Error("extract_hash 缺少有效的 file_path。");
+  const inspection = await inspectFileArchive(path, context);
+  return {
+    archiveFormat: inspection.archiveFormat,
+    entries: inspection.entries,
+    directories: inspection.directories,
+    encryptedEntries: inspection.encryptedEntries,
+    encryption: inspection.primaryEncryptionLabel,
+    crackable: inspection.crackable,
+    unrecoverableReason: inspection.unrecoverableReason ?? null,
+    hashcatMode: inspection.hash?.hashcatMode ?? null,
+    hashcatExportable: inspection.hash?.hashcatExportable ?? false,
+    hashString: inspection.hash?.hashString ?? null,
+    targetEntryName: inspection.hash?.targetEntryName ?? null,
+  };
+}
+
+function boundedStrings(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) return [];
+  if (value.length > MAX_INLINE_CANDIDATES) throw new Error(`${field} 超过 ${MAX_INLINE_CANDIDATES} 条上限。`);
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item.length > MAX_CANDIDATE_CHARS) throw new Error(`${field} 包含无效或过长的候选字符串。`);
+    out.push(item);
+  }
+  return out;
+}
+
+function maxAttempts(value: unknown): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new Error("max_attempts 必须是正整数。");
+  return Math.min(value, MAX_INLINE_CANDIDATES);
+}
+
+interface AttackRequest { attack: AttackSpec; cap: number | null }
+
+function attackFromArgs(args: Record<string, unknown>): AttackRequest {
+  const mode = asString(args.attack_mode) ?? "dictionary";
+  const cap = maxAttempts(args.max_attempts);
+  if (mode === "mask") {
+    const mask = asString(args.mask);
+    if (!mask || mask.length > 256) throw new Error("mask 攻击模式缺少有效 mask。");
+    const custom1 = typeof args.custom1 === "string" ? args.custom1 : "";
+    const custom2 = typeof args.custom2 === "string" ? args.custom2 : "";
+    if (custom1.length > 1024 || custom2.length > 1024) throw new Error("mask 自定义字符集过长。");
+    const parsed = parseMask({ mask, custom1, custom2 });
+    if (parsed.error) throw new Error(parsed.error);
+    return { attack: { mode, config: { mask, custom1, custom2 } }, cap };
+  }
+  if (mode === "bruteforce") {
+    const raw = isRecord(args.bruteforce) ? args.bruteforce : {};
+    const bool = (name: string, fallback: boolean) => typeof raw[name] === "boolean" ? raw[name] as boolean : fallback;
+    const num = (name: string, fallback: number) => typeof raw[name] === "number" ? raw[name] as number : fallback;
+    const config = { digits: bool("digits", true), lower: bool("lower", true), upper: bool("upper", false), symbols: bool("symbols", false), customChars: typeof raw.customChars === "string" ? raw.customChars : "", minLength: num("minLength", 1), maxLength: num("maxLength", 4) };
+    const estimate = estimateBruteForce(config);
+    if (estimate.error) throw new Error(estimate.error);
+    return { attack: { mode, config }, cap };
+  }
+  if (mode === "rules") {
+    const words = boundedStrings(args.candidates, "candidates");
+    if (!words.length) throw new Error("rules 攻击模式需要 candidates 作为基础词。");
+    const raw = isRecord(args.rules) ? args.rules : {};
+    const presets = new Set(["capitalize","upper","lower","reverse","duplicate","appendDigits","appendYears","appendSymbols","leet"]);
+    const enabled = Array.isArray(raw.enabledRules) ? raw.enabledRules.filter((x): x is RulePresetId => typeof x === "string" && presets.has(x as RulePresetId)) : [...presets] as RulePresetId[];
+    if (!enabled.length) throw new Error("rules 攻击模式至少需要启用一条规则。");
+    return { attack: { mode, baseWords: words, config: { enabledRules: enabled, includeOriginal: raw.includeOriginal !== false } }, cap };
+  }
+  if (mode !== "dictionary") throw new Error(`不支持的 attack_mode：${mode}`);
+  let candidates: string[] = [];
+  candidates.push(...boundedStrings(args.candidates, "candidates"));
+  if (Array.isArray(args.wordlist_ids)) {
+    if (args.wordlist_ids.length > 32) throw new Error("wordlist_ids 数量过多。");
+    for (const id of args.wordlist_ids) {
+      const list = BUILTIN_WORDLISTS.find((item) => item.id === id);
+      if (!list) throw new Error(`未知内置词表：${String(id)}`);
+      candidates.push(...list.entries);
+    }
+  }
+  candidates = [...new Set(candidates)];
+  if (!candidates.length) throw new Error("dictionary 攻击模式需要 candidates 或 wordlist_ids。");
+  if (candidates.length > MAX_INLINE_CANDIDATES) candidates = candidates.slice(0, MAX_INLINE_CANDIDATES);
+  if (cap !== null) candidates = candidates.slice(0, cap);
+  return { attack: { mode, candidates }, cap };
+}
+
+function pruneJobs(): void {
+  const finished = [...jobs.values()].filter((job) => job.finished);
+  let excess = jobs.size - MAX_STORED_JOBS;
+  for (const job of finished) {
+    if (excess <= 0) break;
+    jobs.delete(job.id);
+    excess -= 1;
+  }
+}
+
+function finishJob(job: Job): void {
+  if (job.finished) return;
+  job.finished = true;
+  const elapsedMs = Date.now() - job.startedAt;
+  history.unshift({ jobId: job.id, fileName: job.fileName, status: job.status, tried: job.tried, total: job.total, elapsedMs, password: job.password });
+  history.length = Math.min(history.length, MAX_HISTORY);
+  pruneJobs();
+}
+
+function cancellationWon(job: Job): boolean {
+  return job.cancelRequested || job.status === "cancelled";
+}
+
+async function runJob(job: Job, target: ArchiveCrackTarget, attack: AttackSpec, cap: number | null, verify: typeof defaultVerifyCandidate): Promise<void> {
+  let sinceYield = 0;
+  try {
+    for (const candidate of iterateAttackCandidates(attack)) {
+      if (cancellationWon(job)) { job.status = "cancelled"; finishJob(job); return; }
+      if (cap !== null && job.tried >= cap) { job.status = "exhausted"; finishJob(job); return; }
+      const matched = await verify(target, candidate);
+      if (cancellationWon(job)) { job.status = "cancelled"; finishJob(job); return; }
+      if (matched) {
+        job.tried += 1;
+        job.password = candidate;
+        job.status = "found";
+        finishJob(job);
+        return;
+      }
+      job.tried += 1;
+      if (++sinceYield >= 32) {
+        sinceYield = 0;
+        await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+      }
+    }
+    job.status = "exhausted";
+  } catch (error) {
+    job.status = "error";
+    job.errorMessage = errorMessage(error);
+  }
+  finishJob(job);
+}
+
+async function startCrack(args: unknown, context: McpServerContext): Promise<Record<string, unknown>> {
+  if (!isRecord(args)) throw new Error("crack 参数必须是对象。");
+  const active = [...jobs.values()].filter((job) => job.status === "running" || job.status === "cancelling").length;
+  if (active >= MAX_JOBS) throw new Error(`MCP 并发任务数已达 ${MAX_JOBS} 上限。`);
+  const path = asString(args.file_path);
+  if (!path) throw new Error("crack 缺少有效的 file_path。");
+  const request = attackFromArgs(args);
+  const id = `mcp-job-${nextJob++}`;
+  const job: Job = { id, status: "running", tried: 0, total: 0, startedAt: Date.now(), fileName: basename(path), cancelRequested: false, finished: false };
+  jobs.set(id, job);
+  try {
+    const inspection = await inspectFileArchive(path, context);
+    if (!inspection.crackable || !inspection.hash) throw new Error(inspection.unrecoverableReason ?? "该压缩包当前不可在本地碰撞。");
+    const keyspace = estimateAttackKeyspace(request.attack);
+    const capped = request.cap === null ? keyspace : keyspace < BigInt(request.cap) ? keyspace : BigInt(request.cap);
+    job.total = capped > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(capped);
+    void runJob(job, inspection.hash.target, request.attack, request.cap, context.verifyCandidate);
+    return { job_id: id, status: "running", total: job.total };
+  } catch (error) {
+    jobs.delete(id);
+    throw error;
+  }
+}
+
+function jobResult(args: unknown): Record<string, unknown> {
+  if (!isRecord(args)) throw new Error("参数必须是对象。");
+  const id = asString(args.job_id);
+  const job = id ? jobs.get(id) : undefined;
+  if (!job) throw new Error("未找到指定 job_id。");
+  const elapsedMs = Date.now() - job.startedAt;
+  return {
+    job_id: job.id, status: job.status, tried: job.tried, total: job.total,
+    speed: elapsedMs > 0 ? job.tried / elapsedMs * 1000 : 0,
+    elapsedMs,
+    ...(job.password !== undefined ? { password: job.password } : {}),
+    ...(job.errorMessage ? { errorMessage: job.errorMessage } : {}),
+  };
+}
+
+function cancelJob(args: unknown): Record<string, unknown> {
+  if (!isRecord(args)) throw new Error("cancel_job 参数必须是对象。");
+  const id = asString(args.job_id);
+  const job = id ? jobs.get(id) : undefined;
+  if (!job) throw new Error("未找到指定 job_id。");
+  if (job.status === "running") {
+    job.cancelRequested = true;
+    job.status = "cancelling";
+  }
+  return { job_id: id, status: job.status };
+}
+
+const crackProperties = {
+  file_path: { type: "string" },
+  attack_mode: { type: "string", enum: ["dictionary", "mask", "bruteforce", "rules"] },
+  candidates: { type: "array", items: { type: "string" }, maxItems: MAX_INLINE_CANDIDATES },
+  wordlist_ids: { type: "array", items: { type: "string" }, maxItems: 32 },
+  mask: { type: "string" },
+  custom1: { type: "string" },
+  custom2: { type: "string" },
+  bruteforce: {
+    type: "object",
+    properties: {
+      digits: { type: "boolean" }, lower: { type: "boolean" }, upper: { type: "boolean" }, symbols: { type: "boolean" },
+      customChars: { type: "string" }, minLength: { type: "integer", minimum: 1, maximum: 8 }, maxLength: { type: "integer", minimum: 1, maximum: 8 },
+    },
+  },
+  rules: {
+    type: "object",
+    properties: {
+      enabledRules: { type: "array", items: { type: "string", enum: ["capitalize","upper","lower","reverse","duplicate","appendDigits","appendYears","appendSymbols","leet"] } },
+      includeOriginal: { type: "boolean" },
+    },
+  },
+  max_attempts: { type: "integer", minimum: 1, maximum: MAX_INLINE_CANDIDATES },
+};
+
+const TOOLS = [
+  { name: "extract_hash", description: "Inspect a local ZIP/RAR5/7z archive and extract its hashcat-compatible hash", inputSchema: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } },
+  { name: "crack", description: "Start a bounded offline archive password recovery job", inputSchema: { type: "object", properties: crackProperties, required: ["file_path"] } },
+  { name: "get_job", description: "Get recovery job status and result", inputSchema: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] } },
+  { name: "cancel_job", description: "Cancel a running recovery job", inputSchema: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] } },
+  { name: "list_history", description: "List recent offline MCP recovery history", inputSchema: { type: "object", properties: {} } },
+  { name: "list_wordlists", description: "List built-in wordlists", inputSchema: { type: "object", properties: {} } },
+];
+
+async function callTool(name: string, args: unknown, context: McpServerContext): Promise<unknown> {
+  switch (name) {
+    case "extract_hash": return extractHash(args, context);
+    case "crack": return startCrack(args, context);
+    case "get_job": return jobResult(args);
+    case "cancel_job": return cancelJob(args);
+    case "list_history": return { history: history.map(({ password, ...record }) => record) };
+    case "list_wordlists": return { wordlists: BUILTIN_WORDLISTS.map((list) => ({ id: list.id, name: list.name, count: list.count, description: list.description })) };
+    default: throw new Error(`未知 MCP 工具：${name}`);
+  }
+}
+
+function response(id: string | number | null | undefined, result?: unknown, error?: { code: number; message: string }): Record<string, unknown> | null {
+  if (id === undefined) return null;
+  return error ? { jsonrpc: "2.0", id, error } : { jsonrpc: "2.0", id, result };
+}
+
+function validId(value: unknown): value is string | number | null {
+  return value === null || typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
+}
+
+function validateRequest(value: unknown): JsonRpcRequest | null {
+  if (!isRecord(value)) return null;
+  if (value.jsonrpc !== "2.0" || typeof value.method !== "string" || value.method.length === 0) return null;
+  if ("id" in value && !validId(value.id)) return null;
+  return { jsonrpc: "2.0", id: value.id as string | number | null | undefined, method: value.method, params: value.params };
+}
+
+async function handleJsonRpc(value: unknown, context: McpServerContext): Promise<Record<string, unknown> | null> {
+  const request = validateRequest(value);
+  if (!request) {
+    const id = isRecord(value) && "id" in value && validId(value.id) ? value.id : null;
+    return response(id, undefined, { code: -32600, message: "Invalid Request" });
+  }
+  try {
+    switch (request.method) {
+      case "initialize":
+        return response(request.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "naiwahashkey-mcp", version: "0.3.0" } });
+      case "notifications/initialized": return null;
+      case "ping": return response(request.id, {});
+      case "tools/list": return response(request.id, { tools: TOOLS });
+      case "tools/call": {
+        if (!isRecord(request.params)) throw new Error("tools/call 缺少参数对象。");
+        const name = asString(request.params.name);
+        if (!name) throw new Error("tools/call 缺少工具名称。");
+        const result = await callTool(name, request.params.arguments ?? {}, context);
+        return response(request.id, { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result });
+      }
+      default: throw new Error(`不支持的 MCP 方法：${request.method}`);
+    }
+  } catch (error) {
+    return response(request.id, undefined, { code: -32000, message: errorMessage(error) });
+  }
+}
+
+export function createMcpServer(options: McpServerOptions = {}) {
+  const context: McpServerContext = {
+    allowedRoot: resolve(options.allowedRoot ?? process.env.NAIWAHASHKEY_MCP_ROOT ?? process.cwd()),
+    verifyCandidate: options.verifyCandidate ?? defaultVerifyCandidate,
+    inspectArchive: options.inspectArchive ?? defaultInspectArchive,
+  };
+  return { handle: (value: unknown) => handleJsonRpc(value, context) };
+}
+
+export async function runStdioServer(input = process.stdin, output = process.stdout): Promise<void> {
+  const server = createMcpServer();
+  let buffer = Buffer.alloc(0);
+  let discarding = false;
+  for await (const chunk of input) {
+    buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    let newline: number;
+    while ((newline = buffer.indexOf(0x0a)) >= 0) {
+      const line = buffer.subarray(0, newline);
+      buffer = buffer.subarray(newline + 1);
+      const oversized = discarding || line.length > MAX_RPC_LINE_BYTES;
+      discarding = false;
+      if (line.length === 0 || (line.length === 1 && line[0] === 0x0d)) continue;
+      if (oversized) {
+        output.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "JSON-RPC request line exceeds 1 MiB" } })}\n`);
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line.toString("utf8"));
+      } catch {
+        output.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
+        continue;
+      }
+      const reply = await server.handle(parsed);
+      if (reply) output.write(`${JSON.stringify(reply)}\n`);
+    }
+    if (buffer.length > MAX_RPC_LINE_BYTES) {
+      output.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "JSON-RPC request line exceeds 1 MiB" } })}\n`);
+      buffer = Buffer.alloc(0);
+      discarding = true;
+    }
+  }
+}
+
+if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
+  runStdioServer().catch((error) => {
+    console.error(errorMessage(error));
+    process.exitCode = 1;
+  });
+}

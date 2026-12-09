@@ -1,0 +1,22 @@
+NaiwaHashKey
+Copyright 2026 Naiwa-Studio
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project includes or links the following third-party open-source components:
+
+Frontend / Web Runtime
+- React & React DOM (MIT License) — https://react.dev/
+- @zip.js/zip.js (BSD-3-Clause License) — https://gildas-lormeau.github.io/zip.js/
+- fflate (MIT License) — https://github.com/101arrowz/fflate
+- @tauri-apps/api (Apache-2.0 OR MIT License) — https://tauri.app/
+
+Desktop Runtime (Rust / Tauri)
+- Tauri & tauri-plugin-shell (Apache-2.0 OR MIT License) — https://tauri.app/
+- serde & serde_json (MIT OR Apache-2.0 License) — https://serde.rs/
+- Transitive crates include components licensed under MIT, Apache-2.0, BSD-3-Clause,
+  ISC, Zlib, Unicode-3.0, Unlicense, and MPL-2.0 (including option-ext, cssparser,
+  cssparser-macros, dtoa-short, and selectors; used unmodified under MPL-2.0 §3.3).
+
+Optional External Engine (not bundled in default releases)
+- Hashcat (MIT License) — https://hashcat.net/hashcat/

@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug in archive inspection, recovery, desktop app, or remote worker
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Do not attach private encrypted archives, real passwords, tokens, or personal file paths.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows Desktop (Tauri)
+        - macOS Desktop (Tauri)
+        - Linux Desktop (Tauri)
+        - Web Browser
+        - Linux GPU Remote Worker
+        - Offline MCP Server (stdio)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "e.g. v0.3.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      placeholder: Describe what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Error Output
+      placeholder: Remove personal paths, passwords, and tokens before pasting.
