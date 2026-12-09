@@ -3,20 +3,22 @@
 
 
 // src/remote/worker.ts
-import { execFile, spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, openSync, closeSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { execFile as execFile2 } from "node:child_process";
+import { randomUUID, randomBytes as randomBytes2, createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
+import os2 from "node:os";
+import path2 from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+// src/core/crack/hashcatRunner.ts
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-var WORKER_VERSION = "0.3.0";
-var DEFAULT_HOST = "127.0.0.1";
-var DEFAULT_PORT = 8787;
-var DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
 var MAX_WORDLIST_BYTES = 64 * 1024 * 1024;
 var MAX_MASK_LENGTH = 64;
-var MAX_COMPLETED_JOBS = 16;
 var RULE_ORDER = [
   "capitalize",
   "upper",
@@ -28,21 +30,6 @@ var RULE_ORDER = [
   "appendSymbols",
   "leet"
 ];
-var VALID_JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
-function generateWorkerToken() {
-  return `nwk_${randomBytes(24).toString("hex")}`;
-}
-function sha256Digest(value) {
-  return createHash("sha256").update(value, "utf8").digest();
-}
-function verifyBearerToken(authHeader, expectedToken) {
-  if (!authHeader || !expectedToken) return false;
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) return false;
-  const provided = match[1].trim();
-  if (!provided) return false;
-  return timingSafeEqual(sha256Digest(provided), sha256Digest(expectedToken));
-}
 function parseHashcatDevices(output) {
   const devices = [];
   const seen = /* @__PURE__ */ new Set();
@@ -257,7 +244,8 @@ function buildRemoteHashcatArgs(options) {
     attack,
     deviceMode,
     workloadProfile,
-    gpuAvailable
+    gpuAvailable,
+    limit
   } = options;
   if (!Number.isInteger(hashcatMode) || hashcatMode <= 0) {
     throw new Error("\u7F3A\u5C11\u6709\u6548\u7684 Hashcat \u6A21\u5F0F\u7F16\u53F7\u3002");
@@ -279,9 +267,15 @@ function buildRemoteHashcatArgs(options) {
     "-w",
     String(workloadProfile)
   ];
+  if (limit !== void 0) {
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new Error("limit \u5FC5\u987B\u4E3A\u6B63\u6574\u6570\u3002");
+    }
+    args.push("--limit", String(limit));
+  }
   if (deviceMode === "gpu") {
     if (!gpuAvailable) {
-      throw new Error("\u8FDC\u7A0B\u8282\u70B9\u672A\u68C0\u6D4B\u5230\u53EF\u7528 GPU \u8BBE\u5907\u3002\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u5207\u6362\u4E3A\u300C\u81EA\u52A8\u56DE\u9000 CPU\u300D\u6216\u68C0\u67E5\u663E\u5361\u9A71\u52A8 / OpenCL / CUDA\u3002");
+      throw new Error("\u672A\u68C0\u6D4B\u5230\u53EF\u7528 GPU \u8BBE\u5907\u3002\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u5207\u6362\u4E3A\u300C\u81EA\u52A8\u56DE\u9000 CPU\u300D\u6216\u68C0\u67E5\u663E\u5361\u9A71\u52A8 / OpenCL / CUDA\u3002");
     }
     args.push("-D", "2");
   } else if (deviceMode === "auto") {
@@ -307,6 +301,8 @@ function buildRemoteHashcatArgs(options) {
       args.push("-a", "3");
       if (attack.config.custom1) args.push("-1", attack.config.custom1);
       if (attack.config.custom2) args.push("-2", attack.config.custom2);
+      if (attack.config.custom3) args.push("-3", attack.config.custom3);
+      if (attack.config.custom4) args.push("-4", attack.config.custom4);
       args.push(hashFile, mask);
       break;
     }
@@ -369,7 +365,7 @@ function writeCandidateLines(filePath, candidates) {
     }
     totalBytes += Buffer.byteLength(candidate, "utf8") + 1;
     if (totalBytes > MAX_WORDLIST_BYTES) {
-      throw new Error("\u8BCD\u8868\u4F53\u79EF\u8D85\u8FC7\u8FDC\u7A0B\u7B97\u529B\u7AEF\u5B89\u5168\u4E0A\u9650\u3002");
+      throw new Error("\u8BCD\u8868\u4F53\u79EF\u8D85\u8FC7\u5B89\u5168\u4E0A\u9650\u3002");
     }
     chunks.push(candidate);
   }
@@ -393,6 +389,22 @@ function numberAt(value, index) {
   }
   return 0;
 }
+function extractStatusDevices(json, detectedDevices) {
+  const devices = Array.isArray(json.devices) ? json.devices : [];
+  const out = [];
+  for (const rawDev of devices) {
+    if (!rawDev || typeof rawDev !== "object") continue;
+    const dev = rawDev;
+    const id = typeof dev.device_id === "number" ? dev.device_id : null;
+    if (id === null) continue;
+    const matched = detectedDevices.find((d) => d.id === id);
+    const rawName = typeof dev.device_name === "string" && dev.device_name.trim() ? dev.device_name.trim() : matched?.name ?? `Device #${id}`;
+    const tempC = typeof dev.temp === "number" && dev.temp > 0 ? dev.temp : null;
+    const utilPercent = typeof dev.util === "number" && dev.util >= 0 ? dev.util : null;
+    out.push({ id, name: rawName, tempC, utilPercent });
+  }
+  return out;
+}
 function summarizeStatusDevices(json, detectedDevices) {
   const devices = Array.isArray(json.devices) ? json.devices : [];
   if (devices.length === 0) return void 0;
@@ -409,6 +421,228 @@ function summarizeStatusDevices(json, detectedDevices) {
     parts.push(metrics ? `${rawName} (${metrics})` : rawName);
   }
   return parts.length > 0 ? parts.join(" | ") : void 0;
+}
+function runHashcatJob(opts) {
+  const { hashcatBin, hashString, hashcatMode, attack, deviceMode, workloadProfile, gpuAvailable, detectedDevices, limit, onProgress } = opts;
+  if (typeof hashString !== "string" || hashString.trim().length === 0 || hashString.includes("\n") || hashString.includes("\r")) {
+    throw new Error("hashString \u5FC5\u987B\u4E3A\u975E\u7A7A\u5355\u884C\u5B57\u7B26\u4E32\u3002");
+  }
+  const tempDir = createPrivateTempDir();
+  let tempDirRemoved = false;
+  const cleanupTempDir = () => {
+    if (tempDirRemoved) return;
+    tempDirRemoved = true;
+    safeRemoveDir(tempDir);
+  };
+  const hashFile = path.join(tempDir, "target.hash");
+  const wordlistFile = path.join(tempDir, "candidates.txt");
+  const ruleFile = path.join(tempDir, "naiwahashkey.rule");
+  const outFile = path.join(tempDir, "recovered.txt");
+  let args;
+  try {
+    writePrivateFile(hashFile, `${hashString.trim()}
+`);
+    if (attack.mode === "dictionary") {
+      writeCandidateLines(wordlistFile, attack.candidates);
+    } else if (attack.mode === "rules") {
+      writeCandidateLines(wordlistFile, attack.baseWords);
+      const rules = hashcatRuleLines(attack.config);
+      writePrivateFile(ruleFile, `${rules.join("\n")}
+`);
+    }
+    args = buildRemoteHashcatArgs({
+      hashFile,
+      outFile,
+      wordlistFile,
+      ruleFile,
+      hashcatMode,
+      attack,
+      deviceMode,
+      workloadProfile,
+      gpuAvailable,
+      limit
+    });
+  } catch (validationError) {
+    cleanupTempDir();
+    throw validationError;
+  }
+  let child;
+  try {
+    child = spawn(hashcatBin, args, { stdio: ["pipe", "pipe", "pipe"] });
+  } catch (spawnErr) {
+    cleanupTempDir();
+    throw spawnErr;
+  }
+  const startedAt = Date.now();
+  let progress = { tried: 0, total: 0, speed: 0, elapsedMs: 0, etaSeconds: null };
+  let cancelled = false;
+  let settled = false;
+  let resolveResult;
+  const resultPromise = new Promise((resolve) => {
+    resolveResult = resolve;
+  });
+  const settle = (result) => {
+    if (settled) return;
+    settled = true;
+    cleanupTempDir();
+    resolveResult(result);
+  };
+  let stdoutBuf = "";
+  const stderrLines = [];
+  child.stdout.on("data", (chunk) => {
+    stdoutBuf += chunk.toString("utf8");
+    let newlineIdx = stdoutBuf.indexOf("\n");
+    while (newlineIdx !== -1) {
+      const line = stdoutBuf.slice(0, newlineIdx).trim();
+      stdoutBuf = stdoutBuf.slice(newlineIdx + 1);
+      newlineIdx = stdoutBuf.indexOf("\n");
+      if (!line) continue;
+      try {
+        const json = JSON.parse(line);
+        const tried = numberAt(json.progress, 0);
+        const total = numberAt(json.progress, 1);
+        const speed = Array.isArray(json.devices) ? json.devices.reduce((sum, dev) => {
+          if (dev && typeof dev === "object" && typeof dev.speed === "number") {
+            return sum + dev.speed;
+          }
+          return sum;
+        }, 0) : 0;
+        const elapsedMs = Date.now() - startedAt;
+        const etaSeconds = speed > 0 && total > tried ? Math.max(0, (total - tried) / speed) : null;
+        const deviceSummary = summarizeStatusDevices(json, detectedDevices);
+        const devices = extractStatusDevices(json, detectedDevices);
+        progress = { tried, total, speed, elapsedMs, etaSeconds, deviceSummary, devices };
+        onProgress?.(progress);
+      } catch {
+      }
+    }
+  });
+  child.stderr.on("data", (chunk) => {
+    for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      stderrLines.push(trimmed);
+      if (stderrLines.length > 6) stderrLines.shift();
+    }
+  });
+  child.on("error", (err) => {
+    const elapsedMs = Date.now() - startedAt;
+    settle({
+      status: "error",
+      tried: progress.tried,
+      total: progress.total,
+      elapsedMs,
+      avgSpeed: 0,
+      errorMessage: `hashcat \u8FDB\u7A0B\u542F\u52A8\u5931\u8D25\uFF1A${err.message}`
+    });
+  });
+  child.on("close", (code, signal) => {
+    if (settled) return;
+    const elapsedMs = Date.now() - startedAt;
+    let recoveredPassword;
+    if (existsSync(outFile)) {
+      try {
+        const outText = readFileSync(outFile, "utf8");
+        const firstLine = outText.split(/\r?\n/)[0];
+        if (firstLine !== void 0 && (firstLine.length > 0 || outText.includes("\n"))) {
+          recoveredPassword = firstLine;
+        }
+      } catch {
+      }
+    }
+    const avgSpeed = elapsedMs > 0 ? progress.tried / elapsedMs * 1e3 : 0;
+    if (cancelled) {
+      settle({ status: "cancelled", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed });
+    } else if (recoveredPassword !== void 0) {
+      const tried = Math.max(1, progress.tried);
+      settle({
+        status: "found",
+        password: recoveredPassword,
+        tried,
+        total: progress.total,
+        elapsedMs,
+        avgSpeed: elapsedMs > 0 ? tried / elapsedMs * 1e3 : 0
+      });
+    } else if (code === 0 || code === 1) {
+      settle({ status: "exhausted", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed });
+    } else {
+      const detail = stderrLines.length > 0 ? stderrLines.join("\uFF1B") : `hashcat \u5F02\u5E38\u9000\u51FA\uFF08code=${String(code)}, signal=${String(signal)}\uFF09\u3002`;
+      settle({ status: "error", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed: 0, errorMessage: detail });
+    }
+  });
+  return {
+    result: resultPromise,
+    cancel: () => {
+      if (settled) return;
+      cancelled = true;
+      if (!child.killed) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+        }
+      }
+      const elapsedMs = Date.now() - startedAt;
+      const avgSpeed = elapsedMs > 0 ? progress.tried / elapsedMs * 1e3 : 0;
+      settle({ status: "cancelled", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed });
+    },
+    pause: () => {
+      if (settled || child.stdin.destroyed) return false;
+      child.stdin.write("p");
+      return true;
+    },
+    resume: () => {
+      if (settled || child.stdin.destroyed) return false;
+      child.stdin.write("r");
+      return true;
+    }
+  };
+}
+
+// src/remote/worker.ts
+var execFileAsync = promisify(execFile2);
+var WORKER_VERSION = "0.3.0";
+var DEFAULT_HOST = "127.0.0.1";
+var DEFAULT_PORT = 8787;
+var DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
+var MAX_COMPLETED_JOBS = 16;
+var VITALS_POLL_INTERVAL_MS = 3e3;
+var VALID_JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
+async function defaultProbeGpu() {
+  const { stdout } = await execFileAsync(
+    "nvidia-smi",
+    ["--query-gpu=index,name,temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"],
+    { timeout: 4e3 }
+  );
+  const entries = [];
+  for (const line of stdout.trim().split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [idxRaw, nameRaw, tempRaw, utilRaw] = line.split(",").map((part) => part.trim());
+    const id = Number.parseInt(idxRaw, 10);
+    if (!Number.isInteger(id)) continue;
+    const tempC = Number.parseFloat(tempRaw);
+    const utilPercent = Number.parseFloat(utilRaw);
+    entries.push({
+      id,
+      name: nameRaw || `GPU #${id}`,
+      tempC: Number.isFinite(tempC) ? tempC : null,
+      utilPercent: Number.isFinite(utilPercent) ? utilPercent : null
+    });
+  }
+  return entries;
+}
+function generateWorkerToken() {
+  return `nwk_${randomBytes2(24).toString("hex")}`;
+}
+function sha256Digest(value) {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+function verifyBearerToken(authHeader, expectedToken) {
+  if (!authHeader || !expectedToken) return false;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const provided = match[1].trim();
+  if (!provided) return false;
+  return timingSafeEqual(sha256Digest(provided), sha256Digest(expectedToken));
 }
 function readJsonBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
@@ -464,9 +698,25 @@ async function createRemoteWorkerServer(options = {}) {
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const corsOrigin = options.corsOrigin;
   const detectFn = options.detectHashcatFn ?? (() => detectHashcat(hashcatBin));
+  const probeGpuFn = options.probeGpuFn ?? defaultProbeGpu;
   const jobs = /* @__PURE__ */ new Map();
   let activeJobId = null;
   let closing = false;
+  let idleGpuVitals = null;
+  async function sampleIdleGpuVitals() {
+    if (activeJobId) return;
+    try {
+      const entries = await probeGpuFn();
+      idleGpuVitals = entries.length > 0 ? entries : null;
+    } catch {
+      idleGpuVitals = null;
+    }
+  }
+  void sampleIdleGpuVitals();
+  const vitalsTimer = setInterval(() => {
+    void sampleIdleGpuVitals();
+  }, VITALS_POLL_INTERVAL_MS);
+  vitalsTimer.unref();
   function isDefaultAllowedOrigin(origin) {
     if (origin === "tauri://localhost" || origin === "http://tauri.localhost" || origin === "https://tauri.localhost") {
       return true;
@@ -517,10 +767,8 @@ async function createRemoteWorkerServer(options = {}) {
     if (job.result !== null) return;
     job.result = result;
     job.status = result.status;
-    job.child = null;
+    job.handle = null;
     if (activeJobId === job.jobId) activeJobId = null;
-    safeRemoveDir(job.tempDir);
-    job.tempDir = null;
     const payload = { jobId: job.jobId, ...result };
     for (const client of job.listeners) {
       writeSseEvent(client, "complete", payload);
@@ -532,23 +780,7 @@ async function createRemoteWorkerServer(options = {}) {
   function cancelTrackedJob(job) {
     if (job.result !== null) return;
     job.cancelled = true;
-    const child = job.child;
-    job.child = null;
-    if (child && !child.killed) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-      }
-    }
-    const elapsedMs = job.progress.elapsedMs;
-    const avgSpeed = elapsedMs > 0 ? job.progress.tried / elapsedMs * 1e3 : 0;
-    finishJob(job, {
-      status: "cancelled",
-      tried: job.progress.tried,
-      total: job.progress.total,
-      elapsedMs,
-      avgSpeed
-    });
+    job.handle?.cancel();
   }
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
@@ -586,6 +818,28 @@ async function createRemoteWorkerServer(options = {}) {
         sendJson(req, res, 200, health);
         return;
       }
+      if (method === "GET" && pathname === "/api/vitals") {
+        const totalBytes = os2.totalmem();
+        const usedBytes = totalBytes - os2.freemem();
+        let gpu = [];
+        let source = "unavailable";
+        const activeJob = activeJobId ? jobs.get(activeJobId) : void 0;
+        if (activeJob?.progress.devices && activeJob.progress.devices.length > 0) {
+          gpu = activeJob.progress.devices;
+          source = "job";
+        } else if (idleGpuVitals && idleGpuVitals.length > 0) {
+          gpu = idleGpuVitals;
+          source = "idle-probe";
+        }
+        const vitals = {
+          memory: { usedBytes, totalBytes, usedPercent: totalBytes > 0 ? usedBytes / totalBytes * 100 : 0 },
+          gpu,
+          source,
+          sampledAt: Date.now()
+        };
+        sendJson(req, res, 200, vitals);
+        return;
+      }
       if (method === "POST" && pathname === "/api/jobs") {
         const rawBody = await readJsonBody(req, maxBodyBytes);
         if (!rawBody || typeof rawBody !== "object") {
@@ -612,6 +866,14 @@ async function createRemoteWorkerServer(options = {}) {
         }
         const deviceMode = body.deviceMode === "gpu" || body.deviceMode === "auto" || body.deviceMode === "cpu" ? body.deviceMode : defaultDeviceMode;
         const workloadProfile = body.workloadProfile === 1 || body.workloadProfile === 2 || body.workloadProfile === 3 || body.workloadProfile === 4 ? body.workloadProfile : defaultWorkloadProfile;
+        let limit;
+        if (body.limit !== void 0) {
+          if (typeof body.limit !== "number" || !Number.isInteger(body.limit) || body.limit <= 0) {
+            sendJson(req, res, 400, { error: "limit \u5FC5\u987B\u4E3A\u6B63\u6574\u6570\u3002" });
+            return;
+          }
+          limit = body.limit;
+        }
         let clientDisconnected = false;
         res.once("close", () => {
           if (!res.writableEnded) clientDisconnected = true;
@@ -628,172 +890,43 @@ async function createRemoteWorkerServer(options = {}) {
           const previous = jobs.get(activeJobId);
           if (previous) cancelTrackedJob(previous);
         }
-        const tempDir = createPrivateTempDir();
-        const hashFile = path.join(tempDir, "target.hash");
-        const wordlistFile = path.join(tempDir, "candidates.txt");
-        const ruleFile = path.join(tempDir, "naiwahashkey.rule");
-        const outFile = path.join(tempDir, "recovered.txt");
-        let args;
-        try {
-          writePrivateFile(hashFile, `${body.hashString.trim()}
-`);
-          if (body.attack.mode === "dictionary") {
-            writeCandidateLines(wordlistFile, body.attack.candidates);
-          } else if (body.attack.mode === "rules") {
-            writeCandidateLines(wordlistFile, body.attack.baseWords);
-            const rules = hashcatRuleLines(body.attack.config);
-            writePrivateFile(ruleFile, `${rules.join("\n")}
-`);
-          }
-          args = buildRemoteHashcatArgs({
-            hashFile,
-            outFile,
-            wordlistFile,
-            ruleFile,
-            hashcatMode: body.hashcatMode,
-            attack: body.attack,
-            deviceMode,
-            workloadProfile,
-            gpuAvailable: detection.gpuAvailable
-          });
-        } catch (validationError) {
-          safeRemoveDir(tempDir);
-          const msg = validationError instanceof Error ? validationError.message : "\u4EFB\u52A1\u53C2\u6570\u65E0\u6548\u3002";
-          sendJson(req, res, 400, { error: msg });
-          return;
-        }
-        let child;
-        try {
-          child = spawn(hashcatBin, args, { stdio: ["pipe", "pipe", "pipe"] });
-        } catch (spawnErr) {
-          safeRemoveDir(tempDir);
-          const msg = spawnErr instanceof Error ? spawnErr.message : "hashcat \u542F\u52A8\u5931\u8D25\u3002";
-          sendJson(req, res, 500, { error: msg });
-          return;
-        }
         const job = {
           jobId,
           status: "running",
           progress: { tried: 0, total: 0, speed: 0, elapsedMs: 0, etaSeconds: null },
           result: null,
-          child,
-          tempDir,
+          handle: null,
           cancelled: false,
           listeners: /* @__PURE__ */ new Set()
         };
-        jobs.set(jobId, job);
-        activeJobId = jobId;
-        const startedAt = Date.now();
-        let stdoutBuf = "";
-        const stderrLines = [];
-        child.stdout.on("data", (chunk) => {
-          stdoutBuf += chunk.toString("utf8");
-          let newlineIdx = stdoutBuf.indexOf("\n");
-          while (newlineIdx !== -1) {
-            const line = stdoutBuf.slice(0, newlineIdx).trim();
-            stdoutBuf = stdoutBuf.slice(newlineIdx + 1);
-            newlineIdx = stdoutBuf.indexOf("\n");
-            if (!line) continue;
-            try {
-              const json = JSON.parse(line);
-              const tried = numberAt(json.progress, 0);
-              const total = numberAt(json.progress, 1);
-              const speed = Array.isArray(json.devices) ? json.devices.reduce((sum, dev) => {
-                if (dev && typeof dev === "object" && typeof dev.speed === "number") {
-                  return sum + dev.speed;
-                }
-                return sum;
-              }, 0) : 0;
-              const elapsedMs = Date.now() - startedAt;
-              const etaSeconds = speed > 0 && total > tried ? Math.max(0, (total - tried) / speed) : null;
-              const deviceSummary = summarizeStatusDevices(json, detection.devices);
-              const progress = {
-                tried,
-                total,
-                speed,
-                elapsedMs,
-                etaSeconds,
-                deviceSummary
-              };
+        let runHandle;
+        try {
+          runHandle = runHashcatJob({
+            hashcatBin,
+            hashString: body.hashString,
+            hashcatMode: body.hashcatMode,
+            attack: body.attack,
+            deviceMode,
+            workloadProfile,
+            gpuAvailable: detection.gpuAvailable,
+            detectedDevices: detection.devices,
+            limit,
+            onProgress: (progress) => {
               job.progress = progress;
               for (const client of job.listeners) {
                 writeSseEvent(client, "progress", { jobId, ...progress });
               }
-            } catch {
             }
-          }
-        });
-        child.stderr.on("data", (chunk) => {
-          for (const line of chunk.toString("utf8").split(/\r?\n/)) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            stderrLines.push(trimmed);
-            if (stderrLines.length > 6) stderrLines.shift();
-          }
-        });
-        child.on("error", (err) => {
-          const elapsedMs = Date.now() - startedAt;
-          finishJob(job, {
-            status: "error",
-            tried: job.progress.tried,
-            total: job.progress.total,
-            elapsedMs,
-            avgSpeed: 0,
-            errorMessage: `hashcat \u8FDB\u7A0B\u542F\u52A8\u5931\u8D25\uFF1A${err.message}`
           });
-        });
-        child.on("close", (code, signal) => {
-          if (job.result !== null) return;
-          const elapsedMs = Date.now() - startedAt;
-          let recoveredPassword;
-          if (existsSync(outFile)) {
-            try {
-              const outText = readFileSync(outFile, "utf8");
-              const firstLine = outText.split(/\r?\n/)[0];
-              if (firstLine !== void 0 && (firstLine.length > 0 || outText.includes("\n"))) {
-                recoveredPassword = firstLine;
-              }
-            } catch {
-            }
-          }
-          const avgSpeed = elapsedMs > 0 ? job.progress.tried / elapsedMs * 1e3 : 0;
-          if (job.cancelled) {
-            finishJob(job, {
-              status: "cancelled",
-              tried: job.progress.tried,
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed
-            });
-          } else if (recoveredPassword !== void 0) {
-            finishJob(job, {
-              status: "found",
-              password: recoveredPassword,
-              tried: Math.max(1, job.progress.tried),
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed: elapsedMs > 0 ? Math.max(1, job.progress.tried) / elapsedMs * 1e3 : 0
-            });
-          } else if (code === 0 || code === 1) {
-            finishJob(job, {
-              status: "exhausted",
-              tried: job.progress.tried,
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed
-            });
-          } else {
-            const detail = stderrLines.length > 0 ? stderrLines.join("\uFF1B") : `hashcat \u5F02\u5E38\u9000\u51FA\uFF08code=${String(code)}, signal=${String(signal)}\uFF09\u3002`;
-            finishJob(job, {
-              status: "error",
-              tried: job.progress.tried,
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed: 0,
-              errorMessage: detail
-            });
-          }
-        });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "\u4EFB\u52A1\u53C2\u6570\u65E0\u6548\u6216 hashcat \u542F\u52A8\u5931\u8D25\u3002";
+          sendJson(req, res, 400, { error: msg });
+          return;
+        }
+        job.handle = runHandle;
+        jobs.set(jobId, job);
+        activeJobId = jobId;
+        void runHandle.result.then((result) => finishJob(job, result));
         sendJson(req, res, 201, { jobId, status: "running", deviceMode, workloadProfile });
         return;
       }
@@ -841,21 +974,19 @@ async function createRemoteWorkerServer(options = {}) {
           return;
         }
         if (method === "POST" && action === "pause") {
-          if (job.result !== null || !job.child || job.child.stdin.destroyed) {
+          if (job.result !== null || !job.handle?.pause()) {
             sendJson(req, res, 409, { error: "\u4EFB\u52A1\u5DF2\u7ED3\u675F\uFF0C\u65E0\u6CD5\u6682\u505C\u3002" });
             return;
           }
-          job.child.stdin.write("p");
           job.status = "paused";
           sendJson(req, res, 200, { ok: true, status: "paused" });
           return;
         }
         if (method === "POST" && action === "resume") {
-          if (job.result !== null || !job.child || job.child.stdin.destroyed) {
+          if (job.result !== null || !job.handle?.resume()) {
             sendJson(req, res, 409, { error: "\u4EFB\u52A1\u5DF2\u7ED3\u675F\uFF0C\u65E0\u6CD5\u7EE7\u7EED\u3002" });
             return;
           }
-          job.child.stdin.write("r");
           job.status = "running";
           sendJson(req, res, 200, { ok: true, status: "running" });
           return;
@@ -888,12 +1019,10 @@ async function createRemoteWorkerServer(options = {}) {
   async function close() {
     if (closing) return;
     closing = true;
+    clearInterval(vitalsTimer);
     for (const job of jobs.values()) {
       if (job.result === null) {
         cancelTrackedJob(job);
-      } else {
-        safeRemoveDir(job.tempDir);
-        job.tempDir = null;
       }
     }
     await new Promise((resolve) => server.close(() => resolve()));
@@ -990,7 +1119,7 @@ async function runCli() {
 }
 var isDirectExecution = (() => {
   try {
-    return process.argv[1] !== void 0 && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    return process.argv[1] !== void 0 && path2.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
   } catch {
     return false;
   }
@@ -1006,5 +1135,6 @@ export {
   generateWorkerToken,
   hashcatRuleLines,
   parseHashcatDevices,
+  runHashcatJob,
   verifyBearerToken
 };

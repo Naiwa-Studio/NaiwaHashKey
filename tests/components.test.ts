@@ -282,7 +282,7 @@ test("CrackRunner exhausted and error states render their key failure messaging"
 test("v0.2 AttackModePanel, DropZone badges, HashInfoCard CLI export, and Settings MCP snippet render", () => {
   const panel = html(createElement(AttackModePanel, {
     mode: "mask", onModeChange: noop, dictionaryPanel: createElement("div"), dictionaryCount: 10,
-    maskConfig: { mask: "?d?d", custom1: "", custom2: "" }, maskKeyspace: 100n, maskError: null, maskPreview: ["00"], onMaskConfigChange: noop,
+    maskConfig: { mask: "?d?d", custom1: "", custom2: "", custom3: "", custom4: "" }, maskKeyspace: 100n, maskError: null, maskPreview: ["00"], onMaskConfigChange: noop,
     bruteConfig: { digits: true, lower: true, upper: false, symbols: false, customChars: "", minLength: 1, maxLength: 2 },
     bruteCharsetSize: 36, bruteKeyspace: 1332n, brutePreview: ["0"], onBruteConfigChange: noop,
     rulesConfig: { enabledRules: ["upper"], includeOriginal: true }, rulesEstimatedTotal: 2n, rulesPreviewRows: [], onRulesConfigChange: noop,
@@ -331,7 +331,7 @@ function assertEveryAriaControlsIdExists(markup: string): void {
 test("AttackModePanel and WordlistSourceTabs mount every tabpanel referenced by aria-controls", () => {
   const attackPanel = html(createElement(AttackModePanel, {
     mode: "dictionary", onModeChange: noop, dictionaryPanel: createElement("div"), dictionaryCount: 0,
-    maskConfig: { mask: "?d", custom1: "", custom2: "" }, maskKeyspace: 10n, maskError: null, maskPreview: [], onMaskConfigChange: noop,
+    maskConfig: { mask: "?d", custom1: "", custom2: "", custom3: "", custom4: "" }, maskKeyspace: 10n, maskError: null, maskPreview: [], onMaskConfigChange: noop,
     bruteConfig: { digits: true, lower: false, upper: false, symbols: false, customChars: "", minLength: 1, maxLength: 1 },
     bruteCharsetSize: 10, bruteKeyspace: 10n, brutePreview: [], onBruteConfigChange: noop,
     rulesConfig: { enabledRules: [], includeOriginal: false }, rulesEstimatedTotal: 0n, rulesPreviewRows: [], onRulesConfigChange: noop,

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  fetchRemoteVitals,
   normalizeRemoteEndpoint,
   probeRemoteWorker,
   RemoteHashcatEngine,
@@ -284,6 +285,46 @@ test("probeRemoteWorker strictly rejects malformed health payloads", async () =>
   }
 });
 
+test("fetchRemoteVitals strictly rejects malformed vitals payloads and accepts a valid one", async () => {
+  const baseValid = {
+    memory: { usedBytes: 1024, totalBytes: 2048, usedPercent: 50 },
+    gpu: [{ id: 0, name: "RTX 4090", tempC: 62, utilPercent: 80 }],
+    source: "job",
+    sampledAt: 1700000000000,
+  };
+  for (const malformed of [
+    { ...baseValid, memory: { ...baseValid.memory, usedPercent: "50" } },
+    { ...baseValid, gpu: [{ id: "bad", name: "GPU", tempC: 1, utilPercent: 1 }] },
+    { ...baseValid, gpu: [{ id: 0, name: "", tempC: 1, utilPercent: 1 }] },
+    { ...baseValid, gpu: [null] },
+    { ...baseValid, source: "idle" },
+    { ...baseValid, sampledAt: "now" },
+  ]) {
+    const res = await fetchRemoteVitals({
+      endpoint: "127.0.0.1:8787",
+      token: "nwk_test",
+      fetchFn: async () =>
+        new Response(JSON.stringify(malformed), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    assert.equal(res.ok, false);
+  }
+
+  const valid = await fetchRemoteVitals({
+    endpoint: "127.0.0.1:8787",
+    token: "nwk_test",
+    fetchFn: async () =>
+      new Response(JSON.stringify(baseValid), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  });
+  assert.equal(valid.ok, true);
+  assert.deepEqual(valid.ok ? valid.vitals : null, baseValid);
+});
+
 test("RemoteHashcatEngine sends compensating cancel if cancelled/disposed while POST /api/jobs is in flight", async () => {
   const calls: string[] = [];
   let releasePost: (() => void) | null = null;
@@ -523,4 +564,107 @@ test("remote worker HTTP/SSE server + RemoteHashcatEngine full lifecycle (auth, 
   }
   const leftoverDirs = readdirSync(os.tmpdir()).filter((name) => name.startsWith(`naiwahashkey-remote-${process.pid}-`));
   assert.deepEqual(leftoverDirs, []);
+});
+
+test("GET /api/vitals requires auth and reports an idle-probe GPU reading with system memory when no job is running", async () => {
+  const handle = await createRemoteWorkerServer({
+    host: "127.0.0.1",
+    port: 0,
+    token: "nwk_vitals_token_idle",
+    probeGpuFn: async () => [{ id: 0, name: "Mock Idle GPU", tempC: 55, utilPercent: 12 }],
+  });
+  try {
+    const { url } = handle.getAddress();
+    const unauthorized = await fetch(`${url}/api/vitals`);
+    assert.equal(unauthorized.status, 401);
+
+    let vitals: Record<string, unknown> = {};
+    for (let i = 0; i < 100; i += 1) {
+      const res = await fetch(`${url}/api/vitals`, { headers: { Authorization: `Bearer ${handle.token}` } });
+      vitals = await res.json();
+      if (vitals.source === "idle-probe") break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(vitals.source, "idle-probe");
+    assert.deepEqual(vitals.gpu, [{ id: 0, name: "Mock Idle GPU", tempC: 55, utilPercent: 12 }]);
+    const memory = vitals.memory as { usedBytes: number; totalBytes: number; usedPercent: number };
+    assert.equal(memory.totalBytes > 0, true);
+    assert.equal(memory.usedBytes >= 0, true);
+    assert.equal(memory.usedPercent >= 0 && memory.usedPercent <= 100, true);
+    assert.equal(typeof vitals.sampledAt, "number");
+
+    const wrapped = await fetchRemoteVitals({ endpoint: url, token: handle.token });
+    assert.equal(wrapped.ok, true);
+    assert.equal(wrapped.ok ? wrapped.vitals.source : null, "idle-probe");
+  } finally {
+    await handle.close();
+  }
+});
+
+test("GET /api/vitals never fabricates GPU data: reports source unavailable when the idle probe fails", async () => {
+  const handle = await createRemoteWorkerServer({
+    host: "127.0.0.1",
+    port: 0,
+    token: "nwk_vitals_token_fail",
+    probeGpuFn: async () => {
+      throw new Error("nvidia-smi: command not found");
+    },
+  });
+  try {
+    const { url } = handle.getAddress();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const res = await fetch(`${url}/api/vitals`, { headers: { Authorization: `Bearer ${handle.token}` } });
+    const vitals = await res.json();
+    assert.equal(vitals.source, "unavailable");
+    assert.deepEqual(vitals.gpu, []);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("GET /api/vitals reports live job GPU telemetry instead of the idle probe while a crack job is running", async () => {
+  const tempBinDir = mkdtempSync(path.join(os.tmpdir(), "naiwahashkey-vitals-hc-"));
+  const mockBin = createMockHashcatBin(tempBinDir);
+  const handle = await createRemoteWorkerServer({
+    host: "127.0.0.1",
+    port: 0,
+    token: "nwk_vitals_token_job",
+    hashcatBin: mockBin,
+    probeGpuFn: async () => [{ id: 9, name: "Idle Probe GPU", tempC: 30, utilPercent: 1 }],
+  });
+  try {
+    const { url } = handle.getAddress();
+    const authHeaders = { Authorization: `Bearer ${handle.token}`, "Content-Type": "application/json" };
+    const started = await fetch(`${url}/api/jobs`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        hashString: "$zip2$SLOW_JOB$/zip2$",
+        hashcatMode: 13600,
+        attack: { mode: "dictionary", candidates: ["a", "b"] },
+        deviceMode: "gpu",
+        workloadProfile: 3,
+      }),
+    });
+    assert.equal(started.status, 201);
+    const { jobId } = (await started.json()) as { jobId: string };
+
+    let vitals: Record<string, unknown> = {};
+    for (let i = 0; i < 200; i += 1) {
+      const res = await fetch(`${url}/api/vitals`, { headers: authHeaders });
+      vitals = await res.json();
+      if (vitals.source === "job") break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(vitals.source, "job");
+    const gpu = vitals.gpu as Array<{ id: number; name: string; tempC: number | null; utilPercent: number | null }>;
+    assert.equal(gpu[0]?.name, "NVIDIA GeForce RTX 4090");
+    assert.equal(gpu[0]?.tempC, 64);
+    assert.equal(gpu[0]?.utilPercent, 98);
+
+    await fetch(`${url}/api/jobs/${jobId}/cancel`, { method: "POST", headers: authHeaders });
+  } finally {
+    await handle.close();
+    rmSync(tempBinDir, { recursive: true, force: true });
+  }
 });

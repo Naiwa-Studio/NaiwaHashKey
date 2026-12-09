@@ -18,12 +18,12 @@ async function rpc(lines: string[]): Promise<RpcReply[]> {
 }
 function call(id:number,name:string,args:Record<string,unknown>): string { return JSON.stringify({jsonrpc:"2.0",id,method:"tools/call",params:{name,arguments:args}}); }
 
-test("MCP in-process handler initializes and lists six offline tools", async () => {
+test("MCP in-process handler initializes and lists seven tools", async () => {
   const server = createMcpServer();
   const init = await server.handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
   assert.equal((init?.result as {protocolVersion:string}).protocolVersion, "2024-11-05");
   const tools = await server.handle({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-  assert.equal((tools?.result as {tools: unknown[]}).tools.length, 6);
+  assert.equal((tools?.result as {tools: unknown[]}).tools.length, 7);
 });
 
 test("MCP stdio extract_hash, crack, polling get_job, wordlists and history work end-to-end", async () => {
@@ -85,7 +85,7 @@ test("MCP publishes the complete crack input schema", async () => {
   const tools = (reply?.result as { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }> }).tools;
   const crack = tools.find((tool) => tool.name === "crack");
   assert.ok(crack);
-  for (const key of ["file_path", "attack_mode", "candidates", "wordlist_ids", "mask", "custom1", "custom2", "bruteforce", "rules", "max_attempts"]) {
+  for (const key of ["file_path", "engine", "device_mode", "workload_profile", "attack_mode", "candidates", "wordlist_ids", "mask", "custom1", "custom2", "custom3", "custom4", "bruteforce", "rules", "max_attempts"]) {
     assert.equal(key in crack.inputSchema.properties, true, key);
   }
 });
@@ -188,4 +188,168 @@ test("MCP error sanitization strips POSIX, Windows drive, and Windows UNC paths"
   assert.equal(sanitized.includes("C:\\Users"), false);
   assert.equal(sanitized.includes("\\\\host\\share"), false);
   assert.equal(sanitized.includes("secret.zip"), false);
+});
+
+test("MCP detect_engine reports cpu always available and probes gpu-local/gpu-remote when no engine is given", async () => {
+  const server = createMcpServer({
+    detectHashcat: async () => ({ available: true, version: "hashcat 7.0.0", devices: [{ id: 0, name: "Fake GPU", type: "gpu" as const }], gpuAvailable: true }),
+  });
+  const reply = await callToolInProcess(server, 1, "detect_engine", {});
+  assert.equal(reply.error, undefined);
+  const result = reply.result?.structuredContent as Record<string, { available: boolean }>;
+  assert.equal(result.cpu.available, true);
+  assert.equal(result["gpu-local"].available, true);
+  assert.equal(result["gpu-remote"].available, false);
+});
+
+test("MCP detect_engine with an explicit engine only probes that engine", async () => {
+  const server = createMcpServer({
+    detectHashcat: async () => ({ available: false, version: null, devices: [], gpuAvailable: false }),
+  });
+  const reply = await callToolInProcess(server, 1, "detect_engine", { engine: "gpu-local" });
+  assert.equal(reply.error, undefined);
+  const result = reply.result?.structuredContent as Record<string, { available: boolean }>;
+  assert.equal(result["gpu-local"].available, false);
+  assert.equal("gpu-remote" in result, false);
+});
+
+test("MCP crack with engine gpu-local delegates to runHashcatJob, caps candidates via --limit, and supports cancellation", async () => {
+  let capturedLimit: number | undefined;
+  let capturedDeviceMode: string | undefined;
+  let cancelCalled = false;
+  const server = createMcpServer({
+    hashcatBin: "fake-hashcat",
+    detectHashcat: async (bin) => {
+      assert.equal(bin, "fake-hashcat");
+      return { available: true, version: "hashcat 7.0.0", devices: [{ id: 0, name: "Fake GPU", type: "gpu" as const }], gpuAvailable: true };
+    },
+    runHashcatJob: (opts) => {
+      capturedLimit = opts.limit;
+      capturedDeviceMode = opts.deviceMode;
+      let resolveResult!: (value: unknown) => void;
+      const result = new Promise((resolve) => { resolveResult = resolve; });
+      return {
+        result: result as never,
+        cancel: () => {
+          cancelCalled = true;
+          resolveResult({ status: "cancelled", tried: 1, total: opts.limit ?? 0, elapsedMs: 5, avgSpeed: 1 });
+        },
+        pause: () => false,
+        resume: () => false,
+      };
+    },
+  });
+  const started = await callToolInProcess(server, 1, "crack", {
+    file_path: "tests/fixtures/mhe-off-copy.7z",
+    engine: "gpu-local",
+    candidates: ["wrong", "secret123"],
+  });
+  assert.equal(started.error, undefined);
+  assert.equal(capturedLimit, 2);
+  assert.equal(capturedDeviceMode, "gpu");
+  const jobId = String(started.result?.structuredContent?.job_id);
+  const cancelled = await callToolInProcess(server, 2, "cancel_job", { job_id: jobId });
+  assert.equal(cancelled.error, undefined);
+  assert.equal(cancelCalled, true);
+  assert.equal(cancelled.result?.structuredContent?.status, "cancelled");
+  const history = await callToolInProcess(server, 3, "list_history", {});
+  const entries = history.result?.structuredContent?.history as Array<Record<string, unknown>>;
+  assert.equal(entries.some((entry) => entry.jobId === jobId && entry.engine === "gpu-local" && entry.status === "cancelled"), true);
+});
+
+test("MCP crack with engine gpu-local reports a found password through get_job", async () => {
+  const server = createMcpServer({
+    detectHashcat: async () => ({ available: true, version: "hashcat 7.0.0", devices: [], gpuAvailable: true }),
+    runHashcatJob: (opts) => ({
+      result: Promise.resolve({ status: "found" as const, password: "secret123", tried: 2, total: opts.limit ?? 2, elapsedMs: 5, avgSpeed: 1 }),
+      cancel: () => {},
+      pause: () => false,
+      resume: () => false,
+    }),
+  });
+  const started = await callToolInProcess(server, 1, "crack", {
+    file_path: "tests/fixtures/mhe-off-copy.7z",
+    engine: "gpu-local",
+    candidates: ["wrong", "secret123"],
+  });
+  assert.equal(started.error, undefined);
+  const jobId = String(started.result?.structuredContent?.job_id);
+  let finalStatus = "";
+  let password: unknown;
+  for (let index = 0; index < 100; index += 1) {
+    const polled = await callToolInProcess(server, 2, "get_job", { job_id: jobId });
+    finalStatus = String(polled.result?.structuredContent?.status ?? "");
+    password = polled.result?.structuredContent?.password;
+    if (finalStatus === "found") break;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(finalStatus, "found");
+  assert.equal(password, "secret123");
+});
+
+test("MCP crack with engine gpu-local requires max_attempts for an unbounded mask attack", async () => {
+  const server = createMcpServer({
+    detectHashcat: async () => ({ available: true, version: "hashcat 7.0.0", devices: [], gpuAvailable: true }),
+    runHashcatJob: () => { throw new Error("runHashcatJob 不应被调用。"); },
+  });
+  const started = await callToolInProcess(server, 1, "crack", {
+    file_path: "tests/fixtures/mhe-off-copy.7z",
+    engine: "gpu-local",
+    attack_mode: "mask",
+    mask: "?a?a?a?a?a?a?a?a",
+  });
+  assert.equal(Boolean(started.error), true);
+  assert.match(started.error!.message, /max_attempts/);
+});
+
+test("MCP crack with engine gpu-remote proxies start/poll/cancel to the configured remote worker", async () => {
+  const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+  const fetchFn = (async (url: string | URL, init?: RequestInit) => {
+    const u = new URL(String(url));
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    requests.push({ method, path: u.pathname, body });
+    assert.equal((init?.headers as Record<string, string>)?.Authorization, "Bearer tok");
+    if (method === "POST" && u.pathname === "/api/jobs") {
+      return new Response(JSON.stringify({ jobId: "r1", status: "running" }), { status: 201 });
+    }
+    if (method === "GET" && u.pathname === "/api/jobs/r1") {
+      return new Response(JSON.stringify({
+        jobId: "r1",
+        status: "found",
+        progress: { tried: 2, total: 2 },
+        result: { status: "found", password: "secret123", tried: 2, total: 2, elapsedMs: 10, avgSpeed: 10 },
+      }), { status: 200 });
+    }
+    if (method === "POST" && u.pathname === "/api/jobs/r1/cancel") {
+      return new Response(JSON.stringify({ ok: true, status: "cancelled" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: "unexpected request" }), { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const server = createMcpServer({ remoteEndpoint: "http://127.0.0.1:8787/", remoteToken: "tok", fetchFn });
+  const started = await callToolInProcess(server, 1, "crack", {
+    file_path: "tests/fixtures/mhe-off-copy.7z",
+    engine: "gpu-remote",
+    candidates: ["wrong", "secret123"],
+  });
+  assert.equal(started.error, undefined);
+  assert.equal((requests[0].body as Record<string, unknown>).limit, 2);
+  const jobId = String(started.result?.structuredContent?.job_id);
+
+  const polled = await callToolInProcess(server, 2, "get_job", { job_id: jobId });
+  assert.equal(polled.error, undefined);
+  assert.equal(polled.result?.structuredContent?.status, "found");
+  assert.equal(polled.result?.structuredContent?.password, "secret123");
+});
+
+test("MCP crack with engine gpu-remote without a configured endpoint fails fast", async () => {
+  const server = createMcpServer();
+  const started = await callToolInProcess(server, 1, "crack", {
+    file_path: "tests/fixtures/mhe-off-copy.7z",
+    engine: "gpu-remote",
+    candidates: ["wrong", "secret123"],
+  });
+  assert.equal(Boolean(started.error), true);
+  assert.match(started.error!.message, /NAIWAHASHKEY_MCP_REMOTE_ENDPOINT/);
 });

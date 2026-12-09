@@ -11,7 +11,7 @@ import { PageShell } from "./components/layout/PageShell.tsx";
 import { SidebarNav } from "./components/layout/SidebarNav.tsx";
 import { SettingsPage } from "./components/settings/SettingsPage.tsx";
 import { WordlistTable } from "./components/wordlists/WordlistTable.tsx";
-import { probeRemoteWorker } from "./core/crack/remoteEngine.ts";
+import { fetchRemoteVitals, probeRemoteWorker } from "./core/crack/remoteEngine.ts";
 import {
   createRecoveryEngine,
   detectEngineKind,
@@ -42,6 +42,7 @@ import type {
   MaskAttackConfig,
   PageKey,
   RemoteWorkerState,
+  RemoteWorkerVitals,
   RulesAttackConfig,
   WordlistRecord,
 } from "./core/types.ts";
@@ -65,7 +66,7 @@ import { estimateAttackKeyspace, estimateBruteForce, estimateRules, parseMask } 
 import { APP_VERSION, checkForUpdates } from "./core/updateCheck.ts";
 import type { UpdateCheckState } from "./core/updateCheck.ts";
 
-const DEFAULT_MASK_CONFIG: MaskAttackConfig = { mask: "?l?l?l?d?d", custom1: "", custom2: "" };
+const DEFAULT_MASK_CONFIG: MaskAttackConfig = { mask: "?l?l?l?d?d", custom1: "", custom2: "", custom3: "", custom4: "" };
 const DEFAULT_BRUTE_CONFIG: BruteForceConfig = { digits: true, lower: true, upper: false, symbols: false, customChars: "", minLength: 1, maxLength: 4 };
 const DEFAULT_RULES_CONFIG: RulesAttackConfig = { enabledRules: ["capitalize", "appendDigits", "appendYears"], includeOriginal: true };
 const DEFAULT_CLUE_RULES: ClueRuleOptions = {
@@ -122,6 +123,7 @@ export default function App() {
     errorMessage: null,
     lastCheckedAt: null,
   });
+  const [remoteVitals, setRemoteVitals] = useState<RemoteWorkerVitals | null>(null);
   const [runEngineKind, setRunEngineKind] = useState<EngineKind>(() => detectEngineKind());
   const [attackMode, setAttackMode] = useState<AttackMode>("dictionary");
   const [maskConfig, setMaskConfig] = useState<MaskAttackConfig>(DEFAULT_MASK_CONFIG);
@@ -152,6 +154,7 @@ export default function App() {
 
   const inspectionRevision = useRef(0);
   const remoteProbeSeq = useRef(0);
+  const remoteVitalsSeq = useRef(0);
   const updateCheckSeq = useRef(0);
   const browserEngineRef = useRef<RecoveryEngine | null>(null);
   const tauriEngineRef = useRef<RecoveryEngine | null>(null);
@@ -277,6 +280,33 @@ export default function App() {
     settings.remoteWorker.token,
     probeConfiguredRemote,
   ]);
+
+  useEffect(() => {
+    remoteVitalsSeq.current += 1;
+    if (remoteState.status !== "connected" || !remoteState.normalizedUrl) {
+      setRemoteVitals(null);
+      return;
+    }
+    const endpoint = remoteState.normalizedUrl;
+    const token = settings.remoteWorker.token;
+    const seq = ++remoteVitalsSeq.current;
+    let cancelled = false;
+
+    const poll = async () => {
+      const result = await fetchRemoteVitals({ endpoint, token });
+      if (cancelled || seq !== remoteVitalsSeq.current) return;
+      setRemoteVitals(result.ok ? result.vitals : null);
+    };
+
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [remoteState.status, remoteState.normalizedUrl, settings.remoteWorker.token]);
 
   useEffect(() => {
     return () => {
@@ -984,6 +1014,7 @@ export default function App() {
             engineKind={activeDefaultEngine}
             localStatus={localStatus}
             remoteState={remoteState}
+            remoteVitals={remoteVitals}
             updateState={updateState}
             settings={settings}
             historyCount={historyRecords.length}

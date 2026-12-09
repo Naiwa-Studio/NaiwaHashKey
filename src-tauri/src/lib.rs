@@ -164,6 +164,10 @@ struct MaskConfig {
     custom1: String,
     #[serde(default)]
     custom2: String,
+    #[serde(default)]
+    custom3: String,
+    #[serde(default)]
+    custom4: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -780,7 +784,7 @@ fn find_portable_hashcat_in_dir(base_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     #[cfg(windows)]
     let binary_names = ["hashcat.exe"];
     #[cfg(not(windows))]
-    let binary_names = ["hashcat"];
+    let binary_names = ["hashcat", "hashcat.bin"];
 
     for name in binary_names {
         let candidate = hashcat_dir.join(name);
@@ -1029,6 +1033,12 @@ async fn start_hashcat_job(
             }
             if !config.custom2.is_empty() {
                 args.extend(["-2".into(), config.custom2.clone()]);
+            }
+            if !config.custom3.is_empty() {
+                args.extend(["-3".into(), config.custom3.clone()]);
+            }
+            if !config.custom4.is_empty() {
+                args.extend(["-4".into(), config.custom4.clone()]);
             }
             args.extend([hash_file.to_string_lossy().to_string(), config.mask.clone()]);
         }

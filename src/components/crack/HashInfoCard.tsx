@@ -100,7 +100,9 @@ export function buildHashcatCommand(
     if (pattern) {
       const c1 = maskConfig?.custom1 ? `-1 ${shellSingleQuote(escapeHashcatCharset(maskConfig.custom1))} ` : "";
       const c2 = maskConfig?.custom2 ? `-2 ${shellSingleQuote(escapeHashcatCharset(maskConfig.custom2))} ` : "";
-      return `hashcat -m ${mode} -a 3 ${c1}${c2}${hashFileName} ${shellSingleQuote(pattern)}`;
+      const c3 = maskConfig?.custom3 ? `-3 ${shellSingleQuote(escapeHashcatCharset(maskConfig.custom3))} ` : "";
+      const c4 = maskConfig?.custom4 ? `-4 ${shellSingleQuote(escapeHashcatCharset(maskConfig.custom4))} ` : "";
+      return `hashcat -m ${mode} -a 3 ${c1}${c2}${c3}${c4}${hashFileName} ${shellSingleQuote(pattern)}`;
     }
   }
   if (attackMode === "bruteforce") {

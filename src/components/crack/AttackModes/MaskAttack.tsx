@@ -18,6 +18,8 @@ const TOKENS = [
   { token: "?a", label: "全 ASCII (95)" },
   { token: "?1", label: "自定义 ?1" },
   { token: "?2", label: "自定义 ?2" },
+  { token: "?3", label: "自定义 ?3" },
+  { token: "?4", label: "自定义 ?4" },
 ];
 
 const PRESETS = [
@@ -131,6 +133,28 @@ export function MaskAttack({
             disabled={disabled}
             placeholder="如：!@#$%^&*"
             onChange={(e) => onChange({ ...config, custom2: e.target.value })}
+          />
+        </label>
+        <label className="field-label">
+          <span>自定义字符集 ?3（可选）</span>
+          <input
+            type="text"
+            className="text-input mono"
+            value={config.custom3}
+            disabled={disabled}
+            placeholder="如：абвгд"
+            onChange={(e) => onChange({ ...config, custom3: e.target.value })}
+          />
+        </label>
+        <label className="field-label">
+          <span>自定义字符集 ?4（可选）</span>
+          <input
+            type="text"
+            className="text-input mono"
+            value={config.custom4}
+            disabled={disabled}
+            placeholder="如：_-."
+            onChange={(e) => onChange({ ...config, custom4: e.target.value })}
           />
         </label>
       </div>

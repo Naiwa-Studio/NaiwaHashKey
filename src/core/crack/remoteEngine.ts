@@ -4,6 +4,7 @@ import type {
   HashcatDeviceMode,
   HashcatWorkloadProfile,
   RemoteWorkerHealth,
+  RemoteWorkerVitals,
 } from "../types.ts";
 import { estimateAttackKeyspace } from "./generators.ts";
 import type { RecoveryEngine, RecoveryEngineStartOptions } from "./types.ts";
@@ -16,6 +17,10 @@ export type EndpointNormalizationResult =
 
 export type RemoteProbeResult =
   | { ok: true; url: string; health: RemoteWorkerHealth }
+  | { ok: false; url: string | null; error: string };
+
+export type RemoteVitalsProbeResult =
+  | { ok: true; url: string; vitals: RemoteWorkerVitals }
   | { ok: false; url: string | null; error: string };
 
 function isLoopbackHost(hostname: string): boolean {
@@ -217,6 +222,128 @@ export async function probeRemoteWorker(options: {
         latencyMs,
       },
     };
+  } catch (error) {
+    if (isAbortError(error)) {
+      return {
+        ok: false,
+        url: normalized.url,
+        error: "连接远程 GPU 节点超时，请确认云端服务与 SSH 端口转发已开启。",
+      };
+    }
+    return {
+      ok: false,
+      url: normalized.url,
+      error: `无法连接到远程 GPU 节点，请确认 SSH 端口转发或服务端口已开启（${errorText(error, "网络错误")}）。`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseValidVitalsPayload(value: unknown): RemoteWorkerVitals | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+
+  if (!v.memory || typeof v.memory !== "object") return null;
+  const m = v.memory as Record<string, unknown>;
+  if (
+    typeof m.usedBytes !== "number" ||
+    typeof m.totalBytes !== "number" ||
+    typeof m.usedPercent !== "number"
+  ) {
+    return null;
+  }
+
+  if (!Array.isArray(v.gpu)) return null;
+  const gpu: RemoteWorkerVitals["gpu"] = [];
+  for (const rawDev of v.gpu) {
+    if (!rawDev || typeof rawDev !== "object") return null;
+    const d = rawDev as Record<string, unknown>;
+    if (
+      typeof d.id !== "number" ||
+      !Number.isInteger(d.id) ||
+      typeof d.name !== "string" ||
+      d.name.trim().length === 0 ||
+      (typeof d.tempC !== "number" && d.tempC !== null) ||
+      (typeof d.utilPercent !== "number" && d.utilPercent !== null)
+    ) {
+      return null;
+    }
+    gpu.push({
+      id: d.id,
+      name: d.name.trim(),
+      tempC: typeof d.tempC === "number" ? d.tempC : null,
+      utilPercent: typeof d.utilPercent === "number" ? d.utilPercent : null,
+    });
+  }
+
+  if (v.source !== "job" && v.source !== "idle-probe" && v.source !== "unavailable") return null;
+  if (typeof v.sampledAt !== "number") return null;
+
+  return {
+    memory: { usedBytes: m.usedBytes, totalBytes: m.totalBytes, usedPercent: m.usedPercent },
+    gpu,
+    source: v.source,
+    sampledAt: v.sampledAt,
+  };
+}
+
+export async function fetchRemoteVitals(options: {
+  endpoint: string;
+  token: string;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}): Promise<RemoteVitalsProbeResult> {
+  const normalized = normalizeRemoteEndpoint(options.endpoint);
+  if (!normalized.ok) {
+    return { ok: false, url: null, error: normalized.error };
+  }
+  const token = options.token.trim();
+  if (!token) {
+    return { ok: false, url: normalized.url, error: "请填写访问权限密钥（Token）。" };
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchFn(`${normalized.url}/api/vitals`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false,
+        url: normalized.url,
+        error: "访问权限密钥（Token）无效，请核对云端一键启动输出的密钥。",
+      };
+    }
+
+    if (!response.ok) {
+      const detail = await readErrorMessage(response, `远程节点返回异常状态（HTTP ${response.status}）。`);
+      return { ok: false, url: normalized.url, error: detail };
+    }
+
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      return { ok: false, url: normalized.url, error: "远程节点响应不是合法的 JSON。" };
+    }
+
+    const parsedVitals = parseValidVitalsPayload(json);
+    if (!parsedVitals) {
+      return { ok: false, url: normalized.url, error: "目标端口返回的节点状态数据格式无效。" };
+    }
+
+    return { ok: true, url: normalized.url, vitals: parsedVitals };
   } catch (error) {
     if (isAbortError(error)) {
       return {

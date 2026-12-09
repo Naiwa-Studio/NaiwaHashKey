@@ -61,6 +61,8 @@ function maskCharset(token: string, config: MaskAttackConfig): string | null | u
     case "a": return PRINTABLE_ASCII_CHARSET;
     case "1": return config.custom1;
     case "2": return config.custom2;
+    case "3": return config.custom3;
+    case "4": return config.custom4;
     default: return null;
   }
 }
@@ -91,7 +93,7 @@ export function parseMask(config: MaskAttackConfig): MaskAnalysis {
     }
     const charset = maskCharset(token, config);
     if (charset === null) {
-      error ??= `不支持的掩码占位符 ?${token}；支持 ?d ?l ?u ?s ?a ?1 ?2 以及 ??。`;
+      error ??= `不支持的掩码占位符 ?${token}；支持 ?d ?l ?u ?s ?a ?1 ?2 ?3 ?4 以及 ??。`;
       continue;
     }
     if (charset === undefined || codePoints(charset).length === 0) {

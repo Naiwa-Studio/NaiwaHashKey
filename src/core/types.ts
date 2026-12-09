@@ -174,6 +174,8 @@ export interface MaskAttackConfig {
   mask: string;
   custom1: string;
   custom2: string;
+  custom3: string;
+  custom4: string;
 }
 
 export interface BruteForceConfig {
@@ -258,6 +260,13 @@ export interface RemoteWorkerHealth {
   latencyMs?: number;
 }
 
+export interface RemoteWorkerVitals {
+  memory: { usedBytes: number; totalBytes: number; usedPercent: number };
+  gpu: Array<{ id: number; name: string; tempC: number | null; utilPercent: number | null }>;
+  source: "job" | "idle-probe" | "unavailable";
+  sampledAt: number;
+}
+
 export interface RemoteWorkerState {
   status: "disconnected" | "connecting" | "connected" | "error";
   normalizedUrl: string | null;
@@ -290,6 +299,7 @@ export interface CrackProgress {
   currentCandidate?: string;
   totalLabel?: string;
   deviceSummary?: string;
+  devices?: Array<{ id: number; name: string; tempC: number | null; utilPercent: number | null }>;
 }
 
 export interface CrackResult {
