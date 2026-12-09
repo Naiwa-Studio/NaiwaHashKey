@@ -1,8 +1,9 @@
 name: Check Hashcat Update
 
+# Hashcat is intentionally locked at the version pinned in .github/hashcat-version.env
+# (currently v8.1.0) to prevent unexpected upstream layout/API breakage.
+# Trigger manually via Actions -> "Check Hashcat Update" when ready to upgrade.
 on:
-  schedule:
-    - cron: "0 3 * * 1"
   workflow_dispatch: {}
 
 permissions:

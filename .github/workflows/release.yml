@@ -226,7 +226,7 @@ jobs:
           npm ci
           npm run build:worker
           mkdir -p release-assets
-          tar -czf "release-assets/naiwahashkey-remote-worker-${RELEASE_TAG}.tar.gz" remote-worker/start.sh remote-worker/naiwahashkey-worker.mjs LICENSE README.md
+          tar -czf "release-assets/naiwahashkey-remote-worker-${RELEASE_TAG}.tar.gz" remote-worker/install.sh remote-worker/start.sh remote-worker/naiwahashkey-worker.mjs LICENSE README.md
 
       - name: Upload remote worker tarball
         uses: actions/upload-artifact@v4

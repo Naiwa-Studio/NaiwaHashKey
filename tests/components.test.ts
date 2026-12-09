@@ -179,7 +179,7 @@ test("SettingsPage renders theme, plaintext-history, clear-history, GPU defaults
     "本地转发端口 / 地址",
     "访问权限密钥（Token）",
     "GPU 加速模式（默认 · -D 2）",
-    "bash remote-worker/start.sh --port 8787",
+    "remote-worker/install.sh",
     "主题外观",
     "保存找回的明文密码",
     "启动时检查更新",

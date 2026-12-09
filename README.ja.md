@@ -111,7 +111,13 @@ NaiwaHashKeyが利用する外部プログラムは**[Hashcat](https://hashcat.n
 
 ### セルフホスト型Linux GPUワーカー（SSH）
 
-GPU、`hashcat`、**Node.js 18+** が入っているLinuxマシンで:
+Linux GPUマシンで以下のワンコマンドインストーラーを実行します（Node.js、SHA-256検証済みの固定版 Hashcat v8.1.0、リモートワーカーを自動導入して起動します）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Naiwa-Studio/NaiwaHashKey/main/remote-worker/install.sh | bash -s -- --port 8787
+```
+
+すでに `hashcat` と **Node.js 18+** およびリポジトリがある場合は直接起動も可能です：
 
 ```bash
 bash remote-worker/start.sh --port 8787

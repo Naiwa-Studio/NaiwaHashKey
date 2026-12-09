@@ -91,7 +91,7 @@ export function SettingsPage({
   const forwardPort = extractPortFromEndpoint(settings.remoteWorker.endpoint);
   const cleanSshPort = /^\d{1,5}$/.test(sshPort.trim()) ? sshPort.trim() : "22";
   const cleanSshTarget = sshTarget.trim() || "root@your-gpu-server";
-  const cloudStartCmd = `bash remote-worker/start.sh --port ${forwardPort}`;
+  const cloudStartCmd = `curl -fsSL https://raw.githubusercontent.com/Naiwa-Studio/NaiwaHashKey/main/remote-worker/install.sh | bash -s -- --port ${forwardPort}`;
   const sshTunnelCmd = `ssh -N -L ${forwardPort}:127.0.0.1:${forwardPort} -p ${cleanSshPort} ${cleanSshTarget}`;
 
   function setTheme(theme: ThemeMode) {

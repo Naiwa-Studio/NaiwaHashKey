@@ -111,7 +111,13 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/your/files -- np
 
 ### Собственный Linux GPU-воркер (по SSH)
 
-На Linux-машине с видеокартой, `hashcat` и **Node.js 18+**:
+На Linux-сервере с видеокартой выполните установку и запуск одной командой (автоматически поставит Node.js, зафиксированный Hashcat v8.1.0 с проверкой SHA-256 и запустит воркер):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Naiwa-Studio/NaiwaHashKey/main/remote-worker/install.sh | bash -s -- --port 8787
+```
+
+Или, если `hashcat`, **Node.js 18+** и файлы воркера уже установлены:
 
 ```bash
 bash remote-worker/start.sh --port 8787

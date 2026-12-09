@@ -111,7 +111,13 @@ Reinicie a aplicação; a versão detetada do Hashcat aparece no estado do motor
 
 ### Worker GPU Linux auto-hospedado (SSH)
 
-Numa máquina Linux com GPU, `hashcat`, e **Node.js 18+**:
+Numa máquina Linux com GPU, execute o instalador de um comando (instala automaticamente Node.js, Hashcat v8.1.0 fixo com verificação SHA-256 e inicia o worker):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Naiwa-Studio/NaiwaHashKey/main/remote-worker/install.sh | bash -s -- --port 8787
+```
+
+Ou, se já tiver o repositório/pacote com `hashcat` e **Node.js 18+**:
 
 ```bash
 bash remote-worker/start.sh --port 8787

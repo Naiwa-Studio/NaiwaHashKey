@@ -111,7 +111,13 @@ NaiwaHashKey 只依赖 **[Hashcat](https://hashcat.net/hashcat/)** 这一个外�
 
 ### 自建 Linux GPU 节点（SSH）
 
-在装有 GPU、`hashcat` 与 **Node.js 18+** 的 Linux 机器上运行：
+在 Linux GPU 服务器上直接运行一键安装并启动脚本（自动检查并安装 Node.js、锁定版 Hashcat v8.1.0 并校验 SHA-256，拉取最新算力端并启动）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Naiwa-Studio/NaiwaHashKey/main/remote-worker/install.sh | bash -s -- --port 8787
+```
+
+若服务器已装好 `hashcat` 与 **Node.js 18+** 且已下载仓库/压缩包，也可直接运行：
 
 ```bash
 bash remote-worker/start.sh --port 8787

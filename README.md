@@ -111,7 +111,13 @@ Restart the app; the detected Hashcat version shows in the engine status. Instal
 
 ### Self-Hosted Linux GPU Worker (SSH)
 
-On a Linux machine with a GPU, `hashcat`, and **Node.js 18+**:
+On a Linux GPU machine, run the one-command installer (automatically installs Node.js, pinned Hashcat v8.1.0 with SHA-256 verification, and starts the worker):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Naiwa-Studio/NaiwaHashKey/main/remote-worker/install.sh | bash -s -- --port 8787
+```
+
+Or if you already cloned the repo (or extracted the tarball) on a machine with `hashcat` and **Node.js 18+**:
 
 ```bash
 bash remote-worker/start.sh --port 8787
