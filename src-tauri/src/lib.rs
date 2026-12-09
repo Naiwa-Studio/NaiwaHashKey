@@ -802,6 +802,27 @@ fn find_portable_hashcat_in_dir(base_dir: &Path) -> Option<(PathBuf, PathBuf)> {
             return Some((candidate, hashcat_dir));
         }
     }
+
+    // Also support extracting an official archive directly inside hashcat/
+    // (e.g. hashcat/hashcat-8.1.0/hashcat.exe) without requiring flattening.
+    if let Ok(entries) = fs::read_dir(&hashcat_dir) {
+        let mut subdirs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        subdirs.sort();
+        for subdir in subdirs {
+            let clean_subdir = normalize_working_dir(subdir);
+            for name in binary_names {
+                let candidate = clean_subdir.join(name);
+                if candidate.is_file() {
+                    return Some((candidate, clean_subdir));
+                }
+            }
+        }
+    }
+
     None
 }
 
@@ -1629,6 +1650,21 @@ OpenCL Platform ID #2
         fs::write(&bin, b"stub").unwrap();
         let found = find_portable_hashcat_in_dir(&base);
         assert_eq!(found, Some((bin, hc_dir)));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn find_portable_hashcat_supports_nested_archive_folder() {
+        let base = create_temp_dir("portable-nested-test").unwrap();
+        let nested_dir = base.join("hashcat").join("hashcat-8.1.0");
+        fs::create_dir_all(&nested_dir).unwrap();
+        #[cfg(windows)]
+        let bin = nested_dir.join("hashcat.exe");
+        #[cfg(not(windows))]
+        let bin = nested_dir.join("hashcat");
+        fs::write(&bin, b"stub").unwrap();
+        let found = find_portable_hashcat_in_dir(&base);
+        assert_eq!(found, Some((bin, nested_dir)));
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -92,7 +92,7 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/your/files -- np
 |---|---|---|
 | **Windows（推荐）** | `NaiwaHashKey_*_x64-setup.exe` | 已内置，装完即用 |
 | Windows（MSI） | `NaiwaHashKey_*_x64_en-US.msi` | 已内置 |
-| Windows（自带 Hashcat） | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | 不含，需自行配置 |
+| Windows（绿色便携版 `.zip`） | `NaiwaHashKey_*_x64-portable.zip` | 不含，免安装解压即用，自行把 Hashcat 放进同级 `hashcat/` 目录 |
 | macOS Apple 芯片 / Intel | `*_aarch64.dmg` / `*_x64.dmg` | 暂不支持本机运行（请用远程 GPU 节点） |
 | Linux（Debian / Ubuntu） | `*_amd64.deb` | 已内置，装完即用* |
 | Linux GPU 服务器 | `naiwahashkey-remote-worker-*.tar.gz` | 在服务器上安装 |
@@ -103,7 +103,7 @@ NaiwaHashKey 只依赖 **[Hashcat](https://hashcat.net/hashcat/)** 这一个外�
 
 **macOS**：Hashcat 官方发行版不提供 macOS 二进制，因此桌面应用无法在本机跑 GPU 破解，请改用下文的「自建 Linux GPU 节点（SSH）」（在**设置 → 远程 Linux GPU 节点**里配置）。如果你自己在 `PATH` 里装好了 Hashcat（比如自行编译），本机检测仍能自动找到并使用它。
 
-**自行配置 Hashcat**（仅 `-no-hashcat` 版 Windows 需要）：
+**自行配置 Hashcat**（仅 `-portable.zip` 便携版 Windows 需要）：
 
 - **Windows**：从 hashcat.net 下载官方包并用 7-Zip 解压，把**整个**文件夹重命名为 `hashcat`，放到 `NaiwaHashKey.exe` 同级目录（使 `hashcat\hashcat.exe` 存在），或把该文件夹加入 `PATH`。不要只拷贝 exe，它旁边的 `OpenCL`、`modules` 文件夹也必需。
 

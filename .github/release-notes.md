@@ -11,7 +11,7 @@
 |---|---|---|
 | **Windows（推荐）** | `NaiwaHashKey_*_x64-setup.exe` | ✅ 已内置，装完即用 |
 | Windows（企业部署 / MSI） | `NaiwaHashKey_*_x64_en-US.msi` | ✅ 已内置 |
-| Windows（自带 Hashcat） | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | ❌ 不含，体积小，需自行配置 |
+| Windows（绿色便携版 `.zip`） | `NaiwaHashKey_*_x64-portable.zip` | ❌ 免安装解压即用，自行把 Hashcat 放进同级 `hashcat/` 目录 |
 | macOS Apple 芯片 (M1/M2/M3/M4) | `NaiwaHashKey_*_aarch64.dmg` | ❌ 不支持本机运行，请用远程 GPU 节点 |
 | macOS Intel | `NaiwaHashKey_*_x64.dmg` | ❌ 不支持本机运行，请用远程 GPU 节点 |
 | Linux (Debian / Ubuntu) | `NaiwaHashKey_*_amd64.deb` | ✅ 已内置，装完即用* |
@@ -66,7 +66,7 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/archives -- npx 
 |---|---|---|
 | **Windows (recommended)** | `NaiwaHashKey_*_x64-setup.exe` | ✅ Bundled, works out of the box |
 | Windows (MSI, enterprise deployment) | `NaiwaHashKey_*_x64_en-US.msi` | ✅ Bundled |
-| Windows (bring your own Hashcat) | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | ❌ Not included, smaller, you configure it |
+| Windows (portable `.zip`) | `NaiwaHashKey_*_x64-portable.zip` | ❌ No install needed — unzip anywhere & place Hashcat in `hashcat/` |
 | macOS Apple Silicon (M1/M2/M3/M4) | `NaiwaHashKey_*_aarch64.dmg` | ❌ Not supported locally, use a remote GPU node |
 | macOS Intel | `NaiwaHashKey_*_x64.dmg` | ❌ Not supported locally, use a remote GPU node |
 | Linux (Debian / Ubuntu) | `NaiwaHashKey_*_amd64.deb` | ✅ Bundled, works out of the box* |
@@ -121,7 +121,7 @@ Swap `/path/to/archives` for the folder your archive is in, then just ask the AI
 |---|---|---|
 | **Windows (recomendado)** | `NaiwaHashKey_*_x64-setup.exe` | ✅ Incluso, já funciona ao instalar |
 | Windows (MSI, implantação empresarial) | `NaiwaHashKey_*_x64_en-US.msi` | ✅ Incluso |
-| Windows (traga seu próprio Hashcat) | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | ❌ Não incluso, menor, você configura |
+| Windows (portátil `.zip`) | `NaiwaHashKey_*_x64-portable.zip` | ❌ Sem instalação — extraia e coloque o Hashcat em `hashcat/` |
 | macOS Apple Silicon (M1/M2/M3/M4) | `NaiwaHashKey_*_aarch64.dmg` | ❌ Não suportado localmente, use um nó GPU remoto |
 | macOS Intel | `NaiwaHashKey_*_x64.dmg` | ❌ Não suportado localmente, use um nó GPU remoto |
 | Linux (Debian / Ubuntu) | `NaiwaHashKey_*_amd64.deb` | ✅ Incluso, já funciona ao instalar* |
@@ -174,7 +174,7 @@ Troque `/path/to/archives` pela pasta onde está seu arquivo compactado, depois 
 |---|---|---|
 | **Windows（推奨）** | `NaiwaHashKey_*_x64-setup.exe` | ✅ 同梱済み、インストールしてすぐ使える |
 | Windows（MSI、企業導入向け） | `NaiwaHashKey_*_x64_en-US.msi` | ✅ 同梱済み |
-| Windows（Hashcatは自分で用意） | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | ❌ 同梱なし、サイズが小さい、自分で設定が必要 |
+| Windows（ポータブル版 `.zip`） | `NaiwaHashKey_*_x64-portable.zip` | ❌ インストール不要・展開して同階層の `hashcat/` に配置 |
 | macOS Apple Silicon (M1/M2/M3/M4) | `NaiwaHashKey_*_aarch64.dmg` | ❌ ローカル実行不可、リモートGPUノードを使用 |
 | macOS Intel | `NaiwaHashKey_*_x64.dmg` | ❌ ローカル実行不可、リモートGPUノードを使用 |
 | Linux (Debian / Ubuntu) | `NaiwaHashKey_*_amd64.deb` | ✅ 同梱済み、インストールしてすぐ使える* |
@@ -227,7 +227,7 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/archives -- npx 
 |---|---|---|
 | **Windows (рекомендуется)** | `NaiwaHashKey_*_x64-setup.exe` | ✅ Встроен, работает сразу после установки |
 | Windows (MSI, для развёртывания в компаниях) | `NaiwaHashKey_*_x64_en-US.msi` | ✅ Встроен |
-| Windows (свой Hashcat) | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | ❌ Не включён, меньше размер, настраивается вручную |
+| Windows (портативная `.zip`) | `NaiwaHashKey_*_x64-portable.zip` | ❌ Без установки — распакуйте и положите Hashcat в `hashcat/` |
 | macOS Apple Silicon (M1/M2/M3/M4) | `NaiwaHashKey_*_aarch64.dmg` | ❌ Локально не поддерживается, используйте удалённый GPU-узел |
 | macOS Intel | `NaiwaHashKey_*_x64.dmg` | ❌ Локально не поддерживается, используйте удалённый GPU-узел |
 | Linux (Debian / Ubuntu) | `NaiwaHashKey_*_amd64.deb` | ✅ Встроен, работает сразу после установки* |
@@ -280,7 +280,7 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/archives -- npx 
 |---|---|---|
 | **Windows (recomendado)** | `NaiwaHashKey_*_x64-setup.exe` | ✅ Incluido, funciona al instalarlo |
 | Windows (MSI, despliegue empresarial) | `NaiwaHashKey_*_x64_en-US.msi` | ✅ Incluido |
-| Windows (trae tu propio Hashcat) | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | ❌ No incluido, más ligero, lo configuras tú |
+| Windows (portable `.zip`) | `NaiwaHashKey_*_x64-portable.zip` | ❌ Sin instalación — descomprime y pon Hashcat en `hashcat/` |
 | macOS Apple Silicon (M1/M2/M3/M4) | `NaiwaHashKey_*_aarch64.dmg` | ❌ No compatible localmente, usa un nodo GPU remoto |
 | macOS Intel | `NaiwaHashKey_*_x64.dmg` | ❌ No compatible localmente, usa un nodo GPU remoto |
 | Linux (Debian / Ubuntu) | `NaiwaHashKey_*_amd64.deb` | ✅ Incluido, funciona al instalarlo* |

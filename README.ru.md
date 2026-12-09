@@ -92,7 +92,7 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/your/files -- np
 |---|---|---|
 | **Windows (рекомендуется)** | `NaiwaHashKey_*_x64-setup.exe` | Встроен, работает сразу |
 | Windows (MSI) | `NaiwaHashKey_*_x64_en-US.msi` | Встроен |
-| Windows (со своим Hashcat) | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | Не включён, настраивается вами |
+| Windows (портативная `.zip`) | `NaiwaHashKey_*_x64-portable.zip` | Не включён — распакуйте в любую папку и положите Hashcat в `hashcat/` |
 | macOS Apple Silicon / Intel | `*_aarch64.dmg` / `*_x64.dmg` | Недоступен (используйте удалённый GPU-воркер) |
 | Linux (Debian / Ubuntu) | `*_amd64.deb` | Встроен, работает сразу* |
 | Linux GPU-сервер | `naiwahashkey-remote-worker-*.tar.gz` | Устанавливается на сервере |
@@ -103,7 +103,7 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/your/files -- np
 
 **macOS**: официальные релизы Hashcat не включают бинарник для macOS, поэтому настольное приложение не может запускать взлом на GPU локально — используйте вместо этого **собственный Linux GPU-воркер** (настраивается в **Settings → Remote Linux GPU Node**). Если у вас уже есть бинарник Hashcat в `PATH` (например, собранный самостоятельно), приложение автоматически обнаружит и использует его.
 
-**Настройка Hashcat самостоятельно** (сборка для Windows `-no-hashcat`):
+**Настройка Hashcat самостоятельно** (портативная сборка Windows `-portable.zip`):
 
 - **Windows**: скачайте официальный релиз с hashcat.net, распакуйте архив с помощью 7-Zip, переименуйте **всю** папку в `hashcat` и поместите её рядом с `NaiwaHashKey.exe` (чтобы существовал путь `hashcat\hashcat.exe`), либо добавьте эту папку в `PATH`. Не копируйте только `.exe` — рядом с ним нужны папки `OpenCL` и `modules`.
 

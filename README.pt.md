@@ -92,7 +92,7 @@ Por padrão, isto só executa tentativas seguras e limitadas na sua CPU. Se tamb
 |---|---|---|
 | **Windows (recomendado)** | `NaiwaHashKey_*_x64-setup.exe` | Incluído, funciona logo de início |
 | Windows (MSI) | `NaiwaHashKey_*_x64_en-US.msi` | Incluído |
-| Windows (traga o seu próprio Hashcat) | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | Não incluído, é você que o configura |
+| Windows (portátil `.zip`, sem Hashcat) | `NaiwaHashKey_*_x64-portable.zip` | Não incluído — extraia onde quiser e coloque o Hashcat na pasta `hashcat/` |
 | macOS Apple Silicon / Intel | `*_aarch64.dmg` / `*_x64.dmg` | Não disponível (use um worker GPU remoto) |
 | Linux (Debian / Ubuntu) | `*_amd64.deb` | Incluído, funciona logo de início* |
 | Servidor GPU Linux | `naiwahashkey-remote-worker-*.tar.gz` | Instalar no servidor |
@@ -103,7 +103,7 @@ O único programa externo que o NaiwaHashKey usa é o **[Hashcat](https://hashca
 
 **macOS**: os lançamentos oficiais do Hashcat não incluem um binário para macOS, por isso a aplicação desktop não consegue executar quebra de passwords por GPU localmente — use um **Worker GPU Linux auto-hospedado** (configure-o em **Definições → Nó GPU Linux Remoto**). Se já tiver um binário do Hashcat no seu próprio `PATH` (por exemplo, compilado por si), a aplicação deteta-o e usa-o automaticamente.
 
-**Configurar o Hashcat você mesmo** (versão Windows `-no-hashcat`):
+**Configurar o Hashcat você mesmo** (versão portátil `-portable.zip` para Windows):
 
 - **Windows**: descarregue o lançamento oficial do site hashcat.net, extraia-o com o 7-Zip, mude o nome da pasta **completa** para `hashcat` e coloque-a junto do `NaiwaHashKey.exe` (de forma a que exista `hashcat\hashcat.exe`), ou adicione essa pasta ao `PATH`. Não copie apenas o `.exe`; são também necessárias as pastas `OpenCL` e `modules` ao lado.
 

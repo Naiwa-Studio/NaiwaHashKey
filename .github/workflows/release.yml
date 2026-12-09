@@ -64,12 +64,12 @@ jobs:
             target: ""
             bundle_hashcat: "true"
             asset_suffix: ""
-          - label: windows-x64-no-hashcat
+          - label: windows-x64-portable
             platform: windows-latest
-            bundles: nsis
+            bundles: portable
             target: ""
             bundle_hashcat: "false"
-            asset_suffix: "-no-hashcat"
+            asset_suffix: ""
           - label: macos-arm64
             platform: macos-latest
             bundles: dmg
@@ -169,7 +169,9 @@ jobs:
               CONFIG_ARGS+=(--config src-tauri/tauri.linux-hashcat.conf.json)
             fi
           fi
-          if [ -n "$TAURI_TARGET" ]; then
+          if [ "$TAURI_BUNDLES" = "portable" ]; then
+            npx --yes @tauri-apps/cli@2 build --no-bundle
+          elif [ -n "$TAURI_TARGET" ]; then
             npx --yes @tauri-apps/cli@2 build --bundles "$TAURI_BUNDLES" --target "$TAURI_TARGET" "${CONFIG_ARGS[@]}"
           else
             npx --yes @tauri-apps/cli@2 build --bundles "$TAURI_BUNDLES" "${CONFIG_ARGS[@]}"
@@ -178,21 +180,54 @@ jobs:
       - name: Stage installers for artifact upload
         shell: bash
         env:
+          TAURI_BUNDLES: ${{ matrix.bundles }}
           TAURI_TARGET: ${{ matrix.target }}
           ASSET_SUFFIX: ${{ matrix.asset_suffix }}
         run: |
+          set -euo pipefail
           mkdir -p release-assets
-          if [ -n "$TAURI_TARGET" ]; then
-            BUNDLE_ROOT="src-tauri/target/${TAURI_TARGET}/release/bundle"
+          if [ "$TAURI_BUNDLES" = "portable" ]; then
+            APP_VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+            STAGE_NAME="NaiwaHashKey_${APP_VERSION}_x64-portable"
+            STAGE_DIR="portable-stage/${STAGE_NAME}"
+            rm -rf portable-stage
+            mkdir -p "${STAGE_DIR}/hashcat"
+            cp "src-tauri/target/release/naiwahashkey.exe" "${STAGE_DIR}/NaiwaHashKey.exe"
+            cp LICENSE NOTICE "${STAGE_DIR}/"
+            cat > "${STAGE_DIR}/hashcat/README.txt" <<'EOF'
+          NaiwaHashKey 便携版 — 自定义 Hashcat 目录说明 / Portable Edition Hashcat Setup
+
+          [中文]
+          1. 从 https://hashcat.net/hashcat/ 或 https://github.com/hashcat/hashcat/releases 下载官方 Hashcat 压缩包（推荐锁定版 v8.1.0）。
+          2. 用 7-Zip 解压到当前 hashcat/ 目录中：
+             - 直接平铺：hashcat/hashcat.exe（以及同级 OpenCL/、modules/、hashcat-*.dll 等）
+             - 或保留一层子目录：hashcat/hashcat-8.1.0/hashcat.exe
+             两种目录结构都会在启动 NaiwaHashKey.exe 时自动识别！
+          3. 如果系统 PATH 中已安装 hashcat，也可直接使用，无需重复放置。
+          4. 不放置 Hashcat 也可直接使用内置离线 CPU 引擎，或在「设置」中连接远程 Linux GPU 节点。
+
+          [English]
+          1. Download the official Hashcat archive from https://hashcat.net/hashcat/ or https://github.com/hashcat/hashcat/releases (recommended pinned release: v8.1.0).
+          2. Extract it into this hashcat/ folder:
+             - Directly inside: hashcat/hashcat.exe (along with OpenCL/, modules/, hashcat-*.dll, etc.)
+             - Or inside one subfolder: hashcat/hashcat-8.1.0/hashcat.exe
+             NaiwaHashKey.exe automatically detects both layouts on startup.
+          3. If hashcat is already on your system PATH, it will also be detected automatically.
+          4. Without Hashcat, the built-in offline CPU worker and remote Linux GPU node mode still work out of the box.
+          EOF
+            (cd portable-stage && 7z a -tzip "../release-assets/${STAGE_NAME}.zip" "${STAGE_NAME}" >/dev/null)
           else
-            BUNDLE_ROOT="src-tauri/target/release/bundle"
+            if [ -n "$TAURI_TARGET" ]; then
+              BUNDLE_ROOT="src-tauri/target/${TAURI_TARGET}/release/bundle"
+            else
+              BUNDLE_ROOT="src-tauri/target/release/bundle"
+            fi
+            # The optional suffix is inserted before the extension so variants never collide.
+            while IFS= read -r -d '' f; do
+              base="$(basename "$f")"
+              cp "$f" "release-assets/${base%.*}${ASSET_SUFFIX}.${base##*.}"
+            done < <(find "$BUNDLE_ROOT" -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' \) -print0)
           fi
-          # The optional suffix (e.g. "-no-hashcat") is inserted before the extension so
-          # variants built from the same bundle format never collide in the release.
-          while IFS= read -r -d '' f; do
-            base="$(basename "$f")"
-            cp "$f" "release-assets/${base%.*}${ASSET_SUFFIX}.${base##*.}"
-          done < <(find "$BUNDLE_ROOT" -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' \) -print0)
           ls -la release-assets
 
       - name: Upload built desktop installers

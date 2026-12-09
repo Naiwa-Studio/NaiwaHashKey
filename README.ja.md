@@ -92,7 +92,7 @@ codex mcp add naiwahashkey --env NAIWAHASHKEY_MCP_ROOT=/path/to/your/files -- np
 |---|---|---|
 | **Windows（推奨）** | `NaiwaHashKey_*_x64-setup.exe` | 同梱済み、そのまま動作します |
 | Windows（MSI） | `NaiwaHashKey_*_x64_en-US.msi` | 同梱済み |
-| Windows（Hashcatを自分で用意） | `NaiwaHashKey_*_x64-setup-no-hashcat.exe` | 同梱されていないため、自分で設定します |
+| Windows（ポータブル版 `.zip`） | `NaiwaHashKey_*_x64-portable.zip` | 同梱なし（インストール不要・展開して同階層の `hashcat/` に配置） |
 | macOS Apple Silicon / Intel | `*_aarch64.dmg` / `*_x64.dmg` | 利用不可（リモートGPUワーカーを使ってください） |
 | Linux（Debian / Ubuntu） | `*_amd64.deb` | 同梱済み、そのまま動作します* |
 | Linux GPUサーバー | `naiwahashkey-remote-worker-*.tar.gz` | サーバーにインストールします |
@@ -103,7 +103,7 @@ NaiwaHashKeyが利用する外部プログラムは**[Hashcat](https://hashcat.n
 
 **macOS**: Hashcatの公式リリースにはmacOS用バイナリが含まれていないため、デスクトップアプリはローカルでGPU解析を実行できません。代わりに**セルフホスト型Linux GPUワーカー**を使ってください（**設定 → リモートLinux GPUノード**からセットアップします）。すでに自分で（例えば自前でビルドした）Hashcatバイナリを `PATH` に用意している場合は、アプリがそれを自動的に検出して使用します。
 
-**Hashcatを自分で用意する場合**（`-no-hashcat` のWindows版）:
+**Hashcatを自分で用意する場合**（`-portable.zip` ポータブル版）:
 
 - **Windows**: hashcat.netから公式リリースをダウンロードし、7-Zipで展開して、フォルダ**全体**を `hashcat` という名前にリネームし、`NaiwaHashKey.exe` の隣に置きます（`hashcat\hashcat.exe` が存在する状態にする）。または、そのフォルダを `PATH` に追加します。`.exe` だけをコピーしないでください。隣に `OpenCL` と `modules` フォルダが必要です。
 
