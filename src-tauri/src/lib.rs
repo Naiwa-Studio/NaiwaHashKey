@@ -731,8 +731,13 @@ fn number_field(value: &Value, index: usize) -> u64 {
     value
         .get(index)
         .and_then(|item| {
-            item.as_u64()
-                .or_else(|| item.as_str().and_then(|s| s.parse::<u64>().ok()))
+            item.as_u64().or_else(|| {
+                item.as_str().and_then(|s| {
+                    s.parse::<u128>()
+                        .ok()
+                        .map(|n| n.min(u64::MAX as u128) as u64)
+                })
+            })
         })
         .unwrap_or(0)
 }
@@ -759,8 +764,19 @@ fn make_std_command(program: &Path, working_dir: Option<&Path>) -> StdCommand {
     cmd
 }
 
-fn find_portable_hashcat_in_dir(exe_dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let hashcat_dir = exe_dir.join("hashcat");
+fn normalize_working_dir(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{stripped}"));
+    }
+    if let Some(stripped) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(stripped);
+    }
+    path
+}
+
+fn find_portable_hashcat_in_dir(base_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let hashcat_dir = normalize_working_dir(base_dir.join("hashcat"));
     #[cfg(windows)]
     let binary_names = ["hashcat.exe"];
     #[cfg(not(windows))]
@@ -775,7 +791,12 @@ fn find_portable_hashcat_in_dir(exe_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-fn resolve_portable_hashcat() -> Option<(PathBuf, PathBuf)> {
+fn resolve_portable_hashcat(app: &AppHandle) -> Option<(PathBuf, PathBuf)> {
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        if let Some(found) = find_portable_hashcat_in_dir(&resource_dir) {
+            return Some(found);
+        }
+    }
     let exe_path = std::env::current_exe().ok()?;
     let exe_dir = exe_path.parent()?;
     find_portable_hashcat_in_dir(exe_dir)
@@ -866,7 +887,7 @@ async fn detect_engine_with_backend(app: &AppHandle) -> (EngineInfo, Option<Hash
         }
     }
 
-    if let Some((program, hashcat_dir)) = resolve_portable_hashcat() {
+    if let Some((program, hashcat_dir)) = resolve_portable_hashcat(app) {
         if let Some(info) = probe_std_hashcat(
             &program,
             Some(&hashcat_dir),
@@ -1589,6 +1610,25 @@ OpenCL Platform ID #2
         let found = find_portable_hashcat_in_dir(&base);
         assert_eq!(found, Some((bin, hc_dir)));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn normalize_working_dir_strips_windows_verbatim_prefix() {
+        assert_eq!(
+            normalize_working_dir(PathBuf::from(r"\\?\C:\Program Files\NaiwaHashKey\hashcat")),
+            PathBuf::from(r"C:\Program Files\NaiwaHashKey\hashcat")
+        );
+        assert_eq!(
+            normalize_working_dir(PathBuf::from(r"\\?\UNC\server\share\hashcat")),
+            PathBuf::from(r"\\server\share\hashcat")
+        );
+    }
+
+    #[test]
+    fn number_field_clamps_wide_128_bit_progress_strings() {
+        let json = serde_json::json!(["340282366920938463463374607431768211455", 42]);
+        assert_eq!(number_field(&json, 0), u64::MAX);
+        assert_eq!(number_field(&json, 1), 42);
     }
 
     #[test]

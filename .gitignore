@@ -24,6 +24,7 @@ tests/.generated/
 src-tauri/target/
 src-tauri/binaries/
 src-tauri/gen/
+/src-tauri/vendor/
 
 # Environment variables & local credentials
 .env

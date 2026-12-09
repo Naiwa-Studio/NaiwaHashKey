@@ -36,9 +36,8 @@ NaiwaHashKey 用于找回**你本人拥有或已获授权**的 **ZIP**、**RAR5*
 
 前往 [GitHub Releases](https://github.com/Naiwa-Studio/NaiwaHashKey/releases) 下载对应平台安装包（Windows `.exe` / `.msi`、macOS `.dmg`、Linux `.deb`）。
 
-启用本机 [Hashcat](https://hashcat.net/hashcat/) GPU 加速：
-- 将 `hashcat` 安装并加入系统 `PATH`，**或**
-- 将官方 Hashcat 解压目录命名为 `hashcat/` 放在桌面程序同级目录下（保留其中的 `OpenCL/` 与 `modules/`）。
+- **Windows**：官方安装包已内置 [Hashcat](https://hashcat.net/hashcat/) v8.1.0（MIT 协议），安装后零配置即可启用本机 GPU 加速（需本机具备正常的显卡驱动）。
+- **macOS / Linux**：将 `hashcat` 安装到系统 `PATH`（或将 `hashcat/` 目录放在桌面程序旁）即可自动启用本机 GPU 加速。
 
 ### 自建 Linux GPU 节点（SSH）
 

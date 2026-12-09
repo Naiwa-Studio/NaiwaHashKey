@@ -107,16 +107,45 @@ jobs:
         with:
           workspaces: ./src-tauri -> target
 
+      - name: Download and verify official Hashcat for Windows bundle
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          HASHCAT_VERSION: "8.1.0"
+          HASHCAT_SHA256: "876b8f03c980580a5293334476ddf9ebf5781c4f730c87373c1b4d44eeea97a0"
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          ARCHIVE="${WORK_DIR}/hashcat-${HASHCAT_VERSION}.7z"
+          curl -fsSL -o "$ARCHIVE" "https://github.com/hashcat/hashcat/releases/download/v${HASHCAT_VERSION}/hashcat-${HASHCAT_VERSION}.7z"
+          printf '%s  %s\n' "$HASHCAT_SHA256" "$ARCHIVE" | sha256sum -c -
+          7z x -y "$ARCHIVE" "-o${WORK_DIR}/extract" >/dev/null
+          rm -rf src-tauri/vendor/hashcat
+          mkdir -p src-tauri/vendor
+          mv "${WORK_DIR}/extract/hashcat-${HASHCAT_VERSION}" src-tauri/vendor/hashcat
+          # Strip non-Windows binaries and example files while keeping full runtime + MIT license
+          rm -f src-tauri/vendor/hashcat/hashcat.bin \
+                src-tauri/vendor/hashcat/libhashcat.* \
+                src-tauri/vendor/hashcat/example*
+          test -f src-tauri/vendor/hashcat/hashcat.exe
+          (cd src-tauri/vendor/hashcat && ./hashcat.exe --version)
+
       - name: Build Tauri bundles
         shell: bash
         env:
           TAURI_BUNDLES: ${{ matrix.bundles }}
           TAURI_TARGET: ${{ matrix.target }}
+          RUNNER_OS_NAME: ${{ runner.os }}
         run: |
+          CONFIG_ARGS=()
+          if [ "$RUNNER_OS_NAME" = "Windows" ]; then
+            CONFIG_ARGS+=(--config src-tauri/tauri.windows-hashcat.conf.json)
+          fi
           if [ -n "$TAURI_TARGET" ]; then
-            npx --yes @tauri-apps/cli@2 build --bundles "$TAURI_BUNDLES" --target "$TAURI_TARGET"
+            npx --yes @tauri-apps/cli@2 build --bundles "$TAURI_BUNDLES" --target "$TAURI_TARGET" "${CONFIG_ARGS[@]}"
           else
-            npx --yes @tauri-apps/cli@2 build --bundles "$TAURI_BUNDLES"
+            npx --yes @tauri-apps/cli@2 build --bundles "$TAURI_BUNDLES" "${CONFIG_ARGS[@]}"
           fi
 
       - name: Stage installers for artifact upload
@@ -197,7 +226,8 @@ jobs:
           NOTES=$(cat <<'EOF'
           Open-source, local-first archive password recovery (ZIP / RAR5 / 7z).
 
-          - **Desktop Installers (Windows / macOS / Linux)**: Lean installers automatically detect Hashcat from system `PATH` or a portable `hashcat/` directory next to the app executable (GPU mode `-D 2 -w 3` by default), or connect to a self-hosted Linux GPU node in Settings.
+          - **Windows Installers (`.exe` / `.msi`)**: Bundles official Hashcat v8.1.0 (MIT) for zero-configuration local GPU acceleration (`-D 2 -w 3` by default; requires an up-to-date GPU driver).
+          - **macOS / Linux Installers (`.dmg` / `.deb`)**: Automatically detect Hashcat from system `PATH` or a local `hashcat/` directory, or connect to a self-hosted Linux GPU node in Settings.
           - **Linux GPU Remote Worker**: Download `naiwahashkey-remote-worker-*.tar.gz` (zero npm dependencies, Node.js 18+) and run `bash remote-worker/start.sh --port 8787` on your Linux GPU machine.
           EOF
           )

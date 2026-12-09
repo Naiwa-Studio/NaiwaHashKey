@@ -6,7 +6,7 @@ All notable user-facing changes to NaiwaHashKey are documented in this file.
 
 ### Added
 - Default GPU acceleration (`-D 2 -w 3`) for local Hashcat and remote Linux GPU workers, with configurable CPU fallback and workload profiles (`1–4`).
-- Automatic local Hashcat detection from system `PATH`, portable `hashcat/` directory next to the desktop app, or bundled sidecar.
+- Bundled official Hashcat v8.1.0 (MIT) inside Windows release installers, plus automatic local Hashcat detection from app resources, portable `hashcat/` directory, or system `PATH`.
 - Zero-dependency self-hosted Linux GPU worker (`remote-worker/start.sh`) with SSH port forwarding (`127.0.0.1`), random Bearer token authentication, and live GPU telemetry.
 - Optional update notifications via read-only GitHub Releases checks.
 - Refreshed dark and light desktop interface, unified vector icons, and cross-platform app icons.

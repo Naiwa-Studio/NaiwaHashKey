@@ -36,9 +36,8 @@ NaiwaHashKey recovers passwords for encrypted **ZIP**, **RAR5**, and **7z** arch
 
 Download an installer from [GitHub Releases](https://github.com/Naiwa-Studio/NaiwaHashKey/releases) (Windows `.exe` / `.msi`, macOS `.dmg`, Linux `.deb`).
 
-To enable local GPU acceleration with [Hashcat](https://hashcat.net/hashcat/):
-- Install `hashcat` into your system `PATH`, **or**
-- Place an extracted official Hashcat directory named `hashcat/` alongside the desktop executable (keeping `OpenCL/` and `modules/` intact).
+- **Windows**: Official [Hashcat](https://hashcat.net/hashcat/) v8.1.0 (MIT) is bundled directly inside the Windows installer for zero-configuration local GPU acceleration (requires an up-to-date GPU driver).
+- **macOS / Linux**: Install `hashcat` into your system `PATH` (or place a `hashcat/` directory alongside the desktop app) to enable local GPU acceleration.
 
 ### Self-Hosted Linux GPU Worker (SSH)
 

@@ -18,5 +18,7 @@ Desktop Runtime (Rust / Tauri)
   ISC, Zlib, Unicode-3.0, Unlicense, and MPL-2.0 (including option-ext, cssparser,
   cssparser-macros, dtoa-short, and selectors; used unmodified under MPL-2.0 §3.3).
 
-Optional External Engine (not bundled in default releases)
-- Hashcat (MIT License) — https://hashcat.net/hashcat/
+Bundled / Optional External Engine
+- Hashcat v8.1.0 (MIT License) — https://hashcat.net/hashcat/
+  Bundled in official Windows release installers (complete license text included
+  under hashcat/docs/license.txt); optional external engine on other platforms.
