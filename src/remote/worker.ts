@@ -1,52 +1,68 @@
-import { execFile, spawn } from "node:child_process";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, openSync, closeSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { randomUUID, randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type {
   AttackSpec,
-  BruteForceConfig,
   CrackProgress,
   CrackResult,
-  HashcatDeviceInfo,
   HashcatDeviceMode,
   HashcatWorkloadProfile,
   RemoteWorkerHealth,
-  RulePresetId,
-  RulesAttackConfig,
+  RemoteWorkerVitals,
 } from "../core/types.ts";
+import {
+  buildBruteMask,
+  buildRemoteHashcatArgs,
+  detectHashcat,
+  hashcatRuleLines,
+  parseHashcatDevices,
+  runHashcatJob,
+} from "../core/crack/hashcatRunner.ts";
+import type { HashcatDetection, HashcatRunHandle } from "../core/crack/hashcatRunner.ts";
+
+export { buildBruteMask, buildRemoteHashcatArgs, detectHashcat, hashcatRuleLines, parseHashcatDevices, runHashcatJob };
+export type { HashcatDetection };
+
+const execFileAsync = promisify(execFile);
 
 const WORKER_VERSION = "0.3.0";
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
 const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
-const MAX_WORDLIST_BYTES = 64 * 1024 * 1024;
-const MAX_MASK_LENGTH = 64;
 const MAX_COMPLETED_JOBS = 16;
-
-const RULE_ORDER: readonly RulePresetId[] = [
-  "capitalize",
-  "upper",
-  "lower",
-  "reverse",
-  "duplicate",
-  "appendDigits",
-  "appendYears",
-  "appendSymbols",
-  "leet",
-];
+const VITALS_POLL_INTERVAL_MS = 3000;
 
 const VALID_JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-export interface HashcatDetection {
-  available: boolean;
-  version: string | null;
-  devices: HashcatDeviceInfo[];
-  gpuAvailable: boolean;
+type GpuVitalsEntry = { id: number; name: string; tempC: number | null; utilPercent: number | null };
+
+async function defaultProbeGpu(): Promise<GpuVitalsEntry[]> {
+  const { stdout } = await execFileAsync(
+    "nvidia-smi",
+    ["--query-gpu=index,name,temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"],
+    { timeout: 4000 },
+  );
+  const entries: GpuVitalsEntry[] = [];
+  for (const line of stdout.trim().split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [idxRaw, nameRaw, tempRaw, utilRaw] = line.split(",").map((part) => part.trim());
+    const id = Number.parseInt(idxRaw, 10);
+    if (!Number.isInteger(id)) continue;
+    const tempC = Number.parseFloat(tempRaw);
+    const utilPercent = Number.parseFloat(utilRaw);
+    entries.push({
+      id,
+      name: nameRaw || `GPU #${id}`,
+      tempC: Number.isFinite(tempC) ? tempC : null,
+      utilPercent: Number.isFinite(utilPercent) ? utilPercent : null,
+    });
+  }
+  return entries;
 }
 
 export interface RemoteWorkerServerOptions {
@@ -59,6 +75,8 @@ export interface RemoteWorkerServerOptions {
   maxBodyBytes?: number;
   corsOrigin?: string;
   detectHashcatFn?: () => Promise<HashcatDetection>;
+  /** Best-effort idle-state GPU probe (e.g. nvidia-smi). Defaults to an nvidia-smi query; override for tests or non-NVIDIA setups. */
+  probeGpuFn?: () => Promise<GpuVitalsEntry[]>;
 }
 
 export interface RemoteWorkerHandle {
@@ -77,6 +95,8 @@ interface StartJobRequest {
   attack: AttackSpec;
   deviceMode?: HashcatDeviceMode;
   workloadProfile?: HashcatWorkloadProfile;
+  /** Optional hard cap on the number of candidates hashcat will try (`--limit`). */
+  limit?: number;
 }
 
 interface TrackedJob {
@@ -84,8 +104,7 @@ interface TrackedJob {
   status: "running" | "paused" | "found" | "exhausted" | "cancelled" | "error";
   progress: CrackProgress;
   result: CrackResult | null;
-  child: ChildProcessWithoutNullStreams | null;
-  tempDir: string | null;
+  handle: HashcatRunHandle | null;
   cancelled: boolean;
   listeners: Set<ServerResponse>;
 }
@@ -105,421 +124,6 @@ export function verifyBearerToken(authHeader: string | undefined, expectedToken:
   const provided = match[1].trim();
   if (!provided) return false;
   return timingSafeEqual(sha256Digest(provided), sha256Digest(expectedToken));
-}
-
-export function parseHashcatDevices(output: string): HashcatDeviceInfo[] {
-  const devices: HashcatDeviceInfo[] = [];
-  const seen = new Set<string>();
-  const seenIds = new Set<number>();
-  let sectionDefaultType: HashcatDeviceInfo["type"] | null = null;
-  let currentId: number | null = null;
-  let currentAliasId: number | null = null;
-  let currentType: HashcatDeviceInfo["type"] | null = null;
-  let currentName: string | null = null;
-
-  const flush = () => {
-    if (currentId !== null && currentName) {
-      if (currentAliasId !== null && seenIds.has(currentAliasId)) {
-        // OpenCL alias of an already-recorded CUDA/HIP/Metal GPU device.
-      } else {
-        const type = currentType ?? sectionDefaultType ?? inferDeviceType(currentName);
-        const dedupeKey = `${currentId}:${type}:${currentName}`;
-        if (!seen.has(dedupeKey)) {
-          seen.add(dedupeKey);
-          seenIds.add(currentId);
-          devices.push({ id: currentId, name: currentName, type });
-        }
-      }
-    }
-    currentId = null;
-    currentAliasId = null;
-    currentType = null;
-    currentName = null;
-  };
-
-  for (const rawLine of output.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) {
-      flush();
-      continue;
-    }
-    if (/^(?:CUDA|HIP|Metal)\s+Info:/i.test(line)) {
-      flush();
-      sectionDefaultType = "gpu";
-      continue;
-    }
-    if (/^OpenCL\s+Info:/i.test(line)) {
-      flush();
-      sectionDefaultType = null;
-      continue;
-    }
-    if (/^OpenCL\s+Platform\s+ID\b/i.test(line) || /^=+$/.test(line)) {
-      flush();
-      continue;
-    }
-    const idMatch = line.match(/^Backend Device ID #(\d+)/i) ?? line.match(/^Device #(\d+)/i);
-    if (idMatch) {
-      flush();
-      currentId = Number.parseInt(idMatch[1], 10);
-      const aliasMatch = line.match(/\(Alias:\s*#(\d+)\)/i);
-      if (aliasMatch) currentAliasId = Number.parseInt(aliasMatch[1], 10);
-      const inlineName = line.match(/^Device #\d+:\s*(.+)$/i);
-      if (inlineName) currentName = inlineName[1].trim();
-      continue;
-    }
-    if (currentId === null) continue;
-
-    const typeMatch = line.match(/^Type\.+:\s*(.+)$/i);
-    if (typeMatch) {
-      const value = typeMatch[1].trim().toLowerCase();
-      if (value.includes("gpu")) currentType = "gpu";
-      else if (value.includes("cpu")) currentType = "cpu";
-      else currentType = "other";
-      continue;
-    }
-
-    const nameMatch = line.match(/^Name\.+:\s*(.+)$/i);
-    if (nameMatch) {
-      currentName = nameMatch[1].trim();
-      continue;
-    }
-  }
-  flush();
-  return devices;
-}
-
-function inferDeviceType(name: string): HashcatDeviceInfo["type"] {
-  const lower = name.toLowerCase();
-  if (
-    lower.includes("nvidia") ||
-    lower.includes("geforce") ||
-    lower.includes("rtx") ||
-    lower.includes("gtx") ||
-    lower.includes("tesla") ||
-    lower.includes("quadro") ||
-    lower.includes("a100") ||
-    lower.includes("h100") ||
-    lower.includes("h200") ||
-    lower.includes("l40") ||
-    lower.includes("v100") ||
-    lower.includes("radeon") ||
-    lower.includes("amd") ||
-    lower.includes("arc") ||
-    lower.includes("apple m") ||
-    lower.includes("gpu")
-  ) {
-    return "gpu";
-  }
-  if (lower.includes("cpu") || lower.includes("xeon") || lower.includes("ryzen") || lower.includes("core(tm)")) {
-    return "cpu";
-  }
-  return "other";
-}
-
-function execFileOutput(bin: string, args: string[], timeoutMs = 8000): Promise<{ ok: boolean; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 }, (error, stdout, stderr) => {
-      resolve({
-        ok: !error,
-        stdout: typeof stdout === "string" ? stdout : String(stdout ?? ""),
-        stderr: typeof stderr === "string" ? stderr : String(stderr ?? ""),
-      });
-    });
-  });
-}
-
-export async function detectHashcat(hashcatBin = "hashcat"): Promise<HashcatDetection> {
-  const ver = await execFileOutput(hashcatBin, ["--version"]);
-  if (!ver.ok) {
-    return { available: false, version: null, devices: [], gpuAvailable: false };
-  }
-  const versionLine = ver.stdout.trim().split(/\r?\n/)[0]?.trim() || null;
-  const info = await execFileOutput(hashcatBin, ["-I"]);
-  const combined = `${info.stdout}\n${info.stderr}`;
-  const devices = parseHashcatDevices(combined);
-  const gpuAvailable = devices.some((d) => d.type === "gpu");
-  return {
-    available: true,
-    version: versionLine,
-    devices,
-    gpuAvailable,
-  };
-}
-
-function hashcatAppendRule(suffix: string): string {
-  return Array.from(suffix)
-    .map((ch) => `$${ch}`)
-    .join(" ");
-}
-
-export function hashcatRuleLines(config: RulesAttackConfig): string[] {
-  if (!config || !Array.isArray(config.enabledRules)) {
-    throw new Error("规则攻击缺少有效配置。");
-  }
-  for (const rule of config.enabledRules) {
-    if (!RULE_ORDER.includes(rule)) {
-      throw new Error(`不支持的规则预设：${String(rule)}`);
-    }
-  }
-  const lines: string[] = [];
-  if (config.includeOriginal) lines.push(":");
-  for (const rule of RULE_ORDER) {
-    if (!config.enabledRules.includes(rule)) continue;
-    switch (rule) {
-      case "capitalize": lines.push("c"); break;
-      case "upper": lines.push("u"); break;
-      case "lower": lines.push("l"); break;
-      case "reverse": lines.push("r"); break;
-      case "duplicate": lines.push("d"); break;
-      case "appendDigits":
-        for (const suffix of ["1", "123", "1234", "666", "888"]) lines.push(hashcatAppendRule(suffix));
-        break;
-      case "appendYears":
-        for (const suffix of ["2020", "2021", "2022", "2023", "2024", "2025", "2026", "99", "00"]) {
-          lines.push(hashcatAppendRule(suffix));
-        }
-        break;
-      case "appendSymbols":
-        for (const suffix of ["!", "@", "#", "?", "123!"]) lines.push(hashcatAppendRule(suffix));
-        break;
-      case "leet":
-        lines.push("sa4 sA4 se3 sE3 si1 sI1 so0 sO0 ss5 sS5");
-        break;
-    }
-  }
-  if (lines.length === 0) {
-    throw new Error("规则攻击至少需要启用一条规则或包含原词。");
-  }
-  return lines;
-}
-
-export function buildBruteMask(config: BruteForceConfig): { customCharset: string | null; mask: string } {
-  if (
-    !config ||
-    !Number.isInteger(config.minLength) ||
-    !Number.isInteger(config.maxLength) ||
-    config.minLength < 1 ||
-    config.maxLength > 8 ||
-    config.minLength > config.maxLength
-  ) {
-    throw new Error("暴力枚举长度需满足 1 ≤ 最小长度 ≤ 最大长度 ≤ 8。");
-  }
-  const standard: Array<[boolean, string, string]> = [
-    [Boolean(config.digits), "?d", "0123456789"],
-    [Boolean(config.lower), "?l", "abcdefghijklmnopqrstuvwxyz"],
-    [Boolean(config.upper), "?u", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"],
-    [Boolean(config.symbols), "?s", " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"],
-  ];
-  const selected = standard.filter(([enabled]) => enabled);
-  const customChars = typeof config.customChars === "string" ? config.customChars : "";
-  if (selected.length === 1 && customChars.length === 0) {
-    return { customCharset: null, mask: selected[0][1].repeat(config.maxLength) };
-  }
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const [, , chars] of selected) {
-    for (const ch of Array.from(chars)) {
-      if (!seen.has(ch)) {
-        seen.add(ch);
-        unique.push(ch);
-      }
-    }
-  }
-  for (const ch of Array.from(customChars)) {
-    if (!seen.has(ch)) {
-      seen.add(ch);
-      unique.push(ch);
-    }
-  }
-  if (unique.length === 0) {
-    throw new Error("暴力枚举至少需要 1 个候选字符。");
-  }
-  const escaped = unique.map((ch) => (ch === "?" ? "??" : ch)).join("");
-  return { customCharset: escaped, mask: "?1".repeat(config.maxLength) };
-}
-
-export interface BuildRemoteHashcatArgsOptions {
-  hashFile: string;
-  outFile: string;
-  wordlistFile?: string;
-  ruleFile?: string;
-  hashcatMode: number;
-  attack: AttackSpec;
-  deviceMode: HashcatDeviceMode;
-  workloadProfile: HashcatWorkloadProfile;
-  gpuAvailable: boolean;
-}
-
-export function buildRemoteHashcatArgs(options: BuildRemoteHashcatArgsOptions): string[] {
-  const {
-    hashFile,
-    outFile,
-    wordlistFile,
-    ruleFile,
-    hashcatMode,
-    attack,
-    deviceMode,
-    workloadProfile,
-    gpuAvailable,
-  } = options;
-
-  if (!Number.isInteger(hashcatMode) || hashcatMode <= 0) {
-    throw new Error("缺少有效的 Hashcat 模式编号。");
-  }
-  if (![1, 2, 3, 4].includes(workloadProfile)) {
-    throw new Error("Hashcat 负载档位必须为 1 到 4。");
-  }
-
-  const args: string[] = [
-    "-m", String(hashcatMode),
-    "--status", "--status-json", "--quiet",
-    "--potfile-disable",
-    "--outfile", outFile,
-    "--outfile-format", "2",
-    "-w", String(workloadProfile),
-  ];
-
-  if (deviceMode === "gpu") {
-    if (!gpuAvailable) {
-      throw new Error("远程节点未检测到可用 GPU 设备。请在设置中切换为「自动回退 CPU」或检查显卡驱动 / OpenCL / CUDA。");
-    }
-    args.push("-D", "2");
-  } else if (deviceMode === "auto") {
-    if (gpuAvailable) {
-      args.push("-D", "2");
-    }
-  } else if (deviceMode === "cpu") {
-    args.push("-D", "1");
-  } else {
-    throw new Error(`不支持的设备模式：${String(deviceMode)}`);
-  }
-
-  switch (attack.mode) {
-    case "dictionary":
-      if (!wordlistFile) throw new Error("字典攻击缺少候选词表文件。");
-      args.push("-a", "0", hashFile, wordlistFile);
-      break;
-    case "mask": {
-      const mask = attack.config?.mask ?? "";
-      const maskLen = Array.from(mask).length;
-      if (maskLen === 0 || maskLen > MAX_MASK_LENGTH) {
-        throw new Error(`掩码为空或超过 ${MAX_MASK_LENGTH} 字符上限。`);
-      }
-      args.push("-a", "3");
-      if (attack.config.custom1) args.push("-1", attack.config.custom1);
-      if (attack.config.custom2) args.push("-2", attack.config.custom2);
-      args.push(hashFile, mask);
-      break;
-    }
-    case "bruteforce": {
-      const { customCharset, mask } = buildBruteMask(attack.config);
-      args.push(
-        "-a", "3",
-        "--increment",
-        `--increment-min=${attack.config.minLength}`,
-        `--increment-max=${attack.config.maxLength}`,
-      );
-      if (customCharset !== null) args.push("-1", customCharset);
-      args.push(hashFile, mask);
-      break;
-    }
-    case "rules":
-      if (!wordlistFile || !ruleFile) throw new Error("规则攻击缺少词表或规则文件。");
-      args.push("-a", "0", "-r", ruleFile, hashFile, wordlistFile);
-      break;
-    default:
-      throw new Error("不支持的攻击模式。");
-  }
-
-  return args;
-}
-
-function createPrivateTempDir(): string {
-  const unique = `naiwahashkey-remote-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
-  const dir = path.join(os.tmpdir(), unique);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try {
-    chmodSync(dir, 0o700);
-  } catch {
-    // Ignore on platforms where chmod is unsupported
-  }
-  return dir;
-}
-
-function writePrivateFile(filePath: string, content: string): void {
-  const fd = openSync(filePath, "wx", 0o600);
-  try {
-    writeFileSync(fd, content, "utf8");
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    chmodSync(filePath, 0o600);
-  } catch {
-    // Ignore on platforms where chmod is unsupported
-  }
-}
-
-function writeCandidateLines(filePath: string, candidates: string[]): void {
-  if (!Array.isArray(candidates) || candidates.length === 0) {
-    throw new Error("攻击模式没有生成任何候选密码。");
-  }
-  let totalBytes = 0;
-  const chunks: string[] = [];
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string") {
-      throw new Error("候选密码列表包含无效条目。");
-    }
-    if (candidate.includes("\n") || candidate.includes("\r")) {
-      throw new Error("候选密码包含换行符，无法安全写入 Hashcat 行式词表。");
-    }
-    totalBytes += Buffer.byteLength(candidate, "utf8") + 1;
-    if (totalBytes > MAX_WORDLIST_BYTES) {
-      throw new Error("词表体积超过远程算力端安全上限。");
-    }
-    chunks.push(candidate);
-  }
-  writePrivateFile(filePath, `${chunks.join("\n")}\n`);
-}
-
-function safeRemoveDir(dir: string | null): void {
-  if (!dir) return;
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // Best-effort cleanup
-  }
-}
-
-function numberAt(value: unknown, index: number): number {
-  if (!Array.isArray(value)) return 0;
-  const item = value[index];
-  if (typeof item === "number" && Number.isFinite(item)) return item;
-  if (typeof item === "string") {
-    const parsed = Number(item);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
-}
-
-function summarizeStatusDevices(json: Record<string, unknown>, detectedDevices: HashcatDeviceInfo[]): string | undefined {
-  const devices = Array.isArray(json.devices) ? json.devices : [];
-  if (devices.length === 0) return undefined;
-  const parts: string[] = [];
-  for (const rawDev of devices) {
-    if (!rawDev || typeof rawDev !== "object") continue;
-    const dev = rawDev as Record<string, unknown>;
-    const id = typeof dev.device_id === "number" ? dev.device_id : null;
-    const matched = id !== null ? detectedDevices.find((d) => d.id === id) : undefined;
-    const rawName = typeof dev.device_name === "string" && dev.device_name.trim()
-      ? dev.device_name.trim()
-      : matched?.name ?? (id !== null ? `Device #${id}` : "GPU");
-    const temp = typeof dev.temp === "number" && dev.temp > 0 ? `${dev.temp}°C` : null;
-    const util = typeof dev.util === "number" && dev.util >= 0 ? `${dev.util}%` : null;
-    const metrics = [util, temp].filter(Boolean).join(" · ");
-    parts.push(metrics ? `${rawName} (${metrics})` : rawName);
-  }
-  return parts.length > 0 ? parts.join(" | ") : undefined;
 }
 
 function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
@@ -578,10 +182,26 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const corsOrigin = options.corsOrigin;
   const detectFn = options.detectHashcatFn ?? (() => detectHashcat(hashcatBin));
+  const probeGpuFn = options.probeGpuFn ?? defaultProbeGpu;
 
   const jobs = new Map<string, TrackedJob>();
   let activeJobId: string | null = null;
   let closing = false;
+  let idleGpuVitals: GpuVitalsEntry[] | null = null;
+
+  async function sampleIdleGpuVitals(): Promise<void> {
+    if (activeJobId) return;
+    try {
+      const entries = await probeGpuFn();
+      idleGpuVitals = entries.length > 0 ? entries : null;
+    } catch {
+      idleGpuVitals = null;
+    }
+  }
+
+  void sampleIdleGpuVitals();
+  const vitalsTimer = setInterval(() => { void sampleIdleGpuVitals(); }, VITALS_POLL_INTERVAL_MS);
+  vitalsTimer.unref();
 
   function isDefaultAllowedOrigin(origin: string): boolean {
     if (origin === "tauri://localhost" || origin === "http://tauri.localhost" || origin === "https://tauri.localhost") {
@@ -637,10 +257,8 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
     if (job.result !== null) return;
     job.result = result;
     job.status = result.status;
-    job.child = null;
+    job.handle = null;
     if (activeJobId === job.jobId) activeJobId = null;
-    safeRemoveDir(job.tempDir);
-    job.tempDir = null;
     const payload = { jobId: job.jobId, ...result };
     for (const client of job.listeners) {
       writeSseEvent(client, "complete", payload);
@@ -653,24 +271,7 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
   function cancelTrackedJob(job: TrackedJob): void {
     if (job.result !== null) return;
     job.cancelled = true;
-    const child = job.child;
-    job.child = null;
-    if (child && !child.killed) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Ignore
-      }
-    }
-    const elapsedMs = job.progress.elapsedMs;
-    const avgSpeed = elapsedMs > 0 ? (job.progress.tried / elapsedMs) * 1000 : 0;
-    finishJob(job, {
-      status: "cancelled",
-      tried: job.progress.tried,
-      total: job.progress.total,
-      elapsedMs,
-      avgSpeed,
-    });
+    job.handle?.cancel();
   }
 
   const server = http.createServer(async (req, res) => {
@@ -711,6 +312,29 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
           activeJobId,
         };
         sendJson(req, res, 200, health);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/vitals") {
+        const totalBytes = os.totalmem();
+        const usedBytes = totalBytes - os.freemem();
+        let gpu: GpuVitalsEntry[] = [];
+        let source: RemoteWorkerVitals["source"] = "unavailable";
+        const activeJob = activeJobId ? jobs.get(activeJobId) : undefined;
+        if (activeJob?.progress.devices && activeJob.progress.devices.length > 0) {
+          gpu = activeJob.progress.devices;
+          source = "job";
+        } else if (idleGpuVitals && idleGpuVitals.length > 0) {
+          gpu = idleGpuVitals;
+          source = "idle-probe";
+        }
+        const vitals: RemoteWorkerVitals = {
+          memory: { usedBytes, totalBytes, usedPercent: totalBytes > 0 ? (usedBytes / totalBytes) * 100 : 0 },
+          gpu,
+          source,
+          sampledAt: Date.now(),
+        };
+        sendJson(req, res, 200, vitals);
         return;
       }
 
@@ -756,6 +380,15 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
             ? body.workloadProfile
             : defaultWorkloadProfile;
 
+        let limit: number | undefined;
+        if (body.limit !== undefined) {
+          if (typeof body.limit !== "number" || !Number.isInteger(body.limit) || body.limit <= 0) {
+            sendJson(req, res, 400, { error: "limit 必须为正整数。" });
+            return;
+          }
+          limit = body.limit;
+        }
+
         let clientDisconnected = false;
         res.once("close", () => {
           if (!res.writableEnded) clientDisconnected = true;
@@ -774,185 +407,45 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
           if (previous) cancelTrackedJob(previous);
         }
 
-        const tempDir = createPrivateTempDir();
-        const hashFile = path.join(tempDir, "target.hash");
-        const wordlistFile = path.join(tempDir, "candidates.txt");
-        const ruleFile = path.join(tempDir, "naiwahashkey.rule");
-        const outFile = path.join(tempDir, "recovered.txt");
-
-        let args: string[];
-        try {
-          writePrivateFile(hashFile, `${body.hashString.trim()}\n`);
-          if (body.attack.mode === "dictionary") {
-            writeCandidateLines(wordlistFile, body.attack.candidates);
-          } else if (body.attack.mode === "rules") {
-            writeCandidateLines(wordlistFile, body.attack.baseWords);
-            const rules = hashcatRuleLines(body.attack.config);
-            writePrivateFile(ruleFile, `${rules.join("\n")}\n`);
-          }
-          args = buildRemoteHashcatArgs({
-            hashFile,
-            outFile,
-            wordlistFile,
-            ruleFile,
-            hashcatMode: body.hashcatMode,
-            attack: body.attack,
-            deviceMode,
-            workloadProfile,
-            gpuAvailable: detection.gpuAvailable,
-          });
-        } catch (validationError) {
-          safeRemoveDir(tempDir);
-          const msg = validationError instanceof Error ? validationError.message : "任务参数无效。";
-          sendJson(req, res, 400, { error: msg });
-          return;
-        }
-
-        let child: ChildProcessWithoutNullStreams;
-        try {
-          child = spawn(hashcatBin, args, { stdio: ["pipe", "pipe", "pipe"] });
-        } catch (spawnErr) {
-          safeRemoveDir(tempDir);
-          const msg = spawnErr instanceof Error ? spawnErr.message : "hashcat 启动失败。";
-          sendJson(req, res, 500, { error: msg });
-          return;
-        }
-
         const job: TrackedJob = {
           jobId,
           status: "running",
           progress: { tried: 0, total: 0, speed: 0, elapsedMs: 0, etaSeconds: null },
           result: null,
-          child,
-          tempDir,
+          handle: null,
           cancelled: false,
           listeners: new Set(),
         };
-        jobs.set(jobId, job);
-        activeJobId = jobId;
 
-        const startedAt = Date.now();
-        let stdoutBuf = "";
-        const stderrLines: string[] = [];
-
-        child.stdout.on("data", (chunk: Buffer) => {
-          stdoutBuf += chunk.toString("utf8");
-          let newlineIdx = stdoutBuf.indexOf("\n");
-          while (newlineIdx !== -1) {
-            const line = stdoutBuf.slice(0, newlineIdx).trim();
-            stdoutBuf = stdoutBuf.slice(newlineIdx + 1);
-            newlineIdx = stdoutBuf.indexOf("\n");
-            if (!line) continue;
-            try {
-              const json = JSON.parse(line) as Record<string, unknown>;
-              const tried = numberAt(json.progress, 0);
-              const total = numberAt(json.progress, 1);
-              const speed = Array.isArray(json.devices)
-                ? json.devices.reduce((sum: number, dev: unknown) => {
-                    if (dev && typeof dev === "object" && typeof (dev as Record<string, unknown>).speed === "number") {
-                      return sum + ((dev as Record<string, unknown>).speed as number);
-                    }
-                    return sum;
-                  }, 0)
-                : 0;
-              const elapsedMs = Date.now() - startedAt;
-              const etaSeconds = speed > 0 && total > tried ? Math.max(0, (total - tried) / speed) : null;
-              const deviceSummary = summarizeStatusDevices(json, detection.devices);
-              const progress: CrackProgress = {
-                tried,
-                total,
-                speed,
-                elapsedMs,
-                etaSeconds,
-                deviceSummary,
-              };
+        let runHandle: HashcatRunHandle;
+        try {
+          runHandle = runHashcatJob({
+            hashcatBin,
+            hashString: body.hashString,
+            hashcatMode: body.hashcatMode,
+            attack: body.attack,
+            deviceMode,
+            workloadProfile,
+            gpuAvailable: detection.gpuAvailable,
+            detectedDevices: detection.devices,
+            limit,
+            onProgress: (progress) => {
               job.progress = progress;
               for (const client of job.listeners) {
                 writeSseEvent(client, "progress", { jobId, ...progress });
               }
-            } catch {
-              // Ignore non-JSON status lines
-            }
-          }
-        });
-
-        child.stderr.on("data", (chunk: Buffer) => {
-          for (const line of chunk.toString("utf8").split(/\r?\n/)) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            stderrLines.push(trimmed);
-            if (stderrLines.length > 6) stderrLines.shift();
-          }
-        });
-
-        child.on("error", (err) => {
-          const elapsedMs = Date.now() - startedAt;
-          finishJob(job, {
-            status: "error",
-            tried: job.progress.tried,
-            total: job.progress.total,
-            elapsedMs,
-            avgSpeed: 0,
-            errorMessage: `hashcat 进程启动失败：${err.message}`,
+            },
           });
-        });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "任务参数无效或 hashcat 启动失败。";
+          sendJson(req, res, 400, { error: msg });
+          return;
+        }
 
-        child.on("close", (code, signal) => {
-          if (job.result !== null) return;
-          const elapsedMs = Date.now() - startedAt;
-          let recoveredPassword: string | undefined;
-          if (existsSync(outFile)) {
-            try {
-              const outText = readFileSync(outFile, "utf8");
-              const firstLine = outText.split(/\r?\n/)[0];
-              if (firstLine !== undefined && (firstLine.length > 0 || outText.includes("\n"))) {
-                recoveredPassword = firstLine;
-              }
-            } catch {
-              // Ignore read error
-            }
-          }
-          const avgSpeed = elapsedMs > 0 ? (job.progress.tried / elapsedMs) * 1000 : 0;
-          if (job.cancelled) {
-            finishJob(job, {
-              status: "cancelled",
-              tried: job.progress.tried,
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed,
-            });
-          } else if (recoveredPassword !== undefined) {
-            finishJob(job, {
-              status: "found",
-              password: recoveredPassword,
-              tried: Math.max(1, job.progress.tried),
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed: elapsedMs > 0 ? (Math.max(1, job.progress.tried) / elapsedMs) * 1000 : 0,
-            });
-          } else if (code === 0 || code === 1) {
-            finishJob(job, {
-              status: "exhausted",
-              tried: job.progress.tried,
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed,
-            });
-          } else {
-            const detail =
-              stderrLines.length > 0
-                ? stderrLines.join("；")
-                : `hashcat 异常退出（code=${String(code)}, signal=${String(signal)}）。`;
-            finishJob(job, {
-              status: "error",
-              tried: job.progress.tried,
-              total: job.progress.total,
-              elapsedMs,
-              avgSpeed: 0,
-              errorMessage: detail,
-            });
-          }
-        });
+        job.handle = runHandle;
+        jobs.set(jobId, job);
+        activeJobId = jobId;
+        void runHandle.result.then((result) => finishJob(job, result));
 
         sendJson(req, res, 201, { jobId, status: "running", deviceMode, workloadProfile });
         return;
@@ -1005,22 +498,20 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
         }
 
         if (method === "POST" && action === "pause") {
-          if (job.result !== null || !job.child || job.child.stdin.destroyed) {
+          if (job.result !== null || !job.handle?.pause()) {
             sendJson(req, res, 409, { error: "任务已结束，无法暂停。" });
             return;
           }
-          job.child.stdin.write("p");
           job.status = "paused";
           sendJson(req, res, 200, { ok: true, status: "paused" });
           return;
         }
 
         if (method === "POST" && action === "resume") {
-          if (job.result !== null || !job.child || job.child.stdin.destroyed) {
+          if (job.result !== null || !job.handle?.resume()) {
             sendJson(req, res, 409, { error: "任务已结束，无法继续。" });
             return;
           }
-          job.child.stdin.write("r");
           job.status = "running";
           sendJson(req, res, 200, { ok: true, status: "running" });
           return;
@@ -1061,12 +552,10 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
   async function close(): Promise<void> {
     if (closing) return;
     closing = true;
+    clearInterval(vitalsTimer);
     for (const job of jobs.values()) {
       if (job.result === null) {
         cancelTrackedJob(job);
-      } else {
-        safeRemoveDir(job.tempDir);
-        job.tempDir = null;
       }
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));

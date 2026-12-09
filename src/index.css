@@ -1906,6 +1906,67 @@ button.sponsor-card:disabled {
   color: var(--text);
 }
 
+.vitals-rings-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.vitals-ring {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.vitals-ring-track {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 6;
+}
+
+.vitals-ring-fill {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.4s ease;
+}
+
+.vitals-ring-fill.tone-success {
+  stroke: var(--success);
+}
+
+.vitals-ring-fill.tone-warning {
+  stroke: var(--warning);
+}
+
+.vitals-ring-fill.tone-danger {
+  stroke: var(--danger);
+}
+
+.vitals-ring-fill.tone-muted {
+  stroke: var(--muted);
+}
+
+.vitals-ring-text {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+
+.vitals-ring-label {
+  font-size: 11px;
+  color: var(--text-soft);
+}
+
+.vitals-rings-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .ssh-guide-details {
   margin-top: 14px;
   padding: 12px 14px;

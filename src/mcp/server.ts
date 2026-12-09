@@ -7,11 +7,15 @@ import process from "node:process";
 import { inspectArchive as defaultInspectArchive } from "../core/archive.ts";
 import { verifyCandidate as defaultVerifyCandidate } from "../core/crack/verify.ts";
 import { iterateAttackCandidates, estimateAttackKeyspace, parseMask, estimateBruteForce } from "../core/crack/generators.ts";
+import { detectHashcat as defaultDetectHashcat, runHashcatJob as defaultRunHashcatJob } from "../core/crack/hashcatRunner.ts";
+import type { HashcatRunHandle } from "../core/crack/hashcatRunner.ts";
 import { BUILTIN_WORDLISTS } from "../core/wordlist.ts";
-import type { AttackSpec, ArchiveCrackTarget, RulePresetId } from "../core/types.ts";
+import type { AttackSpec, ArchiveCrackTarget, RulePresetId, HashcatDeviceMode, HashcatWorkloadProfile } from "../core/types.ts";
 
 const PROTOCOL_VERSION = "2024-11-05";
 const MAX_JOBS = 4;
+const ENGINES = ["cpu", "gpu-local", "gpu-remote"] as const;
+type Engine = (typeof ENGINES)[number];
 const MAX_STORED_JOBS = 100;
 const MAX_INLINE_CANDIDATES = 200_000;
 const MAX_HISTORY = 100;
@@ -22,6 +26,7 @@ const MAX_CANDIDATE_CHARS = 4096;
 interface JsonRpcRequest { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: unknown }
 interface Job {
   id: string;
+  engine: Engine;
   status: "running" | "cancelling" | "found" | "exhausted" | "cancelled" | "error";
   tried: number;
   total: number;
@@ -31,17 +36,31 @@ interface Job {
   errorMessage?: string;
   cancelRequested: boolean;
   finished: boolean;
+  gpuHandle?: HashcatRunHandle;
+  remoteJobId?: string;
 }
-interface HistoryEntry { jobId: string; fileName: string; status: Job["status"]; tried: number; total: number; elapsedMs: number; password?: string }
+interface HistoryEntry { jobId: string; fileName: string; engine: Engine; status: Job["status"]; tried: number; total: number; elapsedMs: number; password?: string }
 export interface McpServerOptions {
   allowedRoot?: string;
   verifyCandidate?: typeof defaultVerifyCandidate;
   inspectArchive?: typeof defaultInspectArchive;
+  hashcatBin?: string;
+  remoteEndpoint?: string | null;
+  remoteToken?: string | null;
+  detectHashcat?: typeof defaultDetectHashcat;
+  runHashcatJob?: typeof defaultRunHashcatJob;
+  fetchFn?: typeof fetch;
 }
 interface McpServerContext {
   allowedRoot: string;
   verifyCandidate: typeof defaultVerifyCandidate;
   inspectArchive: typeof defaultInspectArchive;
+  hashcatBin: string;
+  remoteEndpoint: string | null;
+  remoteToken: string | null;
+  detectHashcat: typeof defaultDetectHashcat;
+  runHashcatJob: typeof defaultRunHashcatJob;
+  fetchFn: typeof fetch;
 }
 
 const jobs = new Map<string, Job>();
@@ -183,20 +202,141 @@ function maxAttempts(value: unknown): number | null {
   return Math.min(value, MAX_INLINE_CANDIDATES);
 }
 
-interface AttackRequest { attack: AttackSpec; cap: number | null }
+interface AttackRequest { attack: AttackSpec; cap: number | null; engine: Engine }
+
+function engineFromArgs(args: Record<string, unknown>): Engine {
+  const raw = asString(args.engine) ?? "cpu";
+  if (!ENGINES.includes(raw as Engine)) throw new Error(`不支持的 engine：${raw}，可选值为 ${ENGINES.join(", ")}。`);
+  return raw as Engine;
+}
+
+function engineDeviceModeFromArgs(args: Record<string, unknown>): HashcatDeviceMode {
+  const raw = asString(args.device_mode);
+  if (raw === "gpu" || raw === "auto" || raw === "cpu") return raw;
+  return "gpu";
+}
+
+function engineWorkloadProfileFromArgs(args: Record<string, unknown>): HashcatWorkloadProfile {
+  const raw = args.workload_profile;
+  if (raw === 1 || raw === 2 || raw === 3 || raw === 4) return raw;
+  return 3;
+}
+
+function gpuLimitFromRequest(request: AttackRequest): number {
+  if (request.cap !== null) return request.cap;
+  const keyspace = estimateAttackKeyspace(request.attack);
+  if (keyspace <= BigInt(MAX_INLINE_CANDIDATES)) return Number(keyspace);
+  throw new Error("gpu-local / gpu-remote 引擎的任务必须指定 max_attempts，或攻击的候选空间不超过上限。");
+}
+
+async function remoteRequest(context: McpServerContext, path: string, init: { method: string; body?: unknown }): Promise<Record<string, unknown>> {
+  if (!context.remoteEndpoint) throw new Error("engine 为 gpu-remote 时必须配置 NAIWAHASHKEY_MCP_REMOTE_ENDPOINT 环境变量。");
+  const base = context.remoteEndpoint.replace(/\/+$/, "");
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (context.remoteToken) headers.Authorization = `Bearer ${context.remoteToken}`;
+  let httpResponse: Response;
+  try {
+    httpResponse = await context.fetchFn(`${base}${path}`, {
+      method: init.method,
+      headers,
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
+  } catch (error) {
+    throw new Error(`无法连接远程节点：${rawErrorMessage(error)}`);
+  }
+  const text = await httpResponse.text();
+  let parsed: unknown = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error("远程节点返回了无效的响应。");
+    }
+  }
+  if (!httpResponse.ok) {
+    const msg = isRecord(parsed) && typeof parsed.error === "string" ? parsed.error : `远程节点请求失败（HTTP ${httpResponse.status}）。`;
+    throw new Error(msg);
+  }
+  return isRecord(parsed) ? parsed : {};
+}
+
+async function detectOneEngine(engine: Engine, context: McpServerContext): Promise<Record<string, unknown>> {
+  if (engine === "cpu") return { available: true };
+  if (engine === "gpu-local") {
+    try {
+      const detection = await context.detectHashcat(context.hashcatBin);
+      return { available: detection.available, version: detection.version, gpuAvailable: detection.gpuAvailable, devices: detection.devices };
+    } catch (error) {
+      return { available: false, errorMessage: errorMessage(error) };
+    }
+  }
+  if (!context.remoteEndpoint) return { available: false, errorMessage: "未配置 NAIWAHASHKEY_MCP_REMOTE_ENDPOINT。" };
+  try {
+    const health = await remoteRequest(context, "/api/health", { method: "GET" });
+    return {
+      available: Boolean(health.hashcatAvailable),
+      version: typeof health.hashcatVersion === "string" ? health.hashcatVersion : null,
+      gpuAvailable: Boolean(health.gpuAvailable),
+      devices: Array.isArray(health.devices) ? health.devices : [],
+    };
+  } catch (error) {
+    return { available: false, errorMessage: errorMessage(error) };
+  }
+}
+
+async function detectEngine(args: unknown, context: McpServerContext): Promise<Record<string, unknown>> {
+  const requested = isRecord(args) && args.engine !== undefined ? engineFromArgs(args) : null;
+  if (requested) return { [requested]: await detectOneEngine(requested, context) };
+  const [gpuLocal, gpuRemote] = await Promise.all([
+    detectOneEngine("gpu-local", context),
+    detectOneEngine("gpu-remote", context),
+  ]);
+  return { cpu: { available: true }, "gpu-local": gpuLocal, "gpu-remote": gpuRemote };
+}
+
+async function refreshRemoteJob(job: Job, context: McpServerContext): Promise<void> {
+  if (!job.remoteJobId) return;
+  try {
+    const data = await remoteRequest(context, `/api/jobs/${encodeURIComponent(job.remoteJobId)}`, { method: "GET" });
+    const status = asString(data.status);
+    const progress = isRecord(data.progress) ? data.progress : null;
+    if (progress) {
+      if (typeof progress.tried === "number") job.tried = progress.tried;
+      if (typeof progress.total === "number") job.total = progress.total;
+    }
+    const result = isRecord(data.result) ? data.result : null;
+    if (result) {
+      if (typeof result.tried === "number") job.tried = result.tried;
+      if (typeof result.total === "number") job.total = result.total;
+      if (typeof result.password === "string") job.password = result.password;
+      if (typeof result.errorMessage === "string") job.errorMessage = result.errorMessage;
+    }
+    if (status === "found" || status === "exhausted" || status === "cancelled" || status === "error") {
+      job.status = status;
+      finishJob(job);
+    } else if (status === "running" || status === "paused") {
+      job.status = "running";
+    }
+  } catch (error) {
+    job.errorMessage = errorMessage(error);
+  }
+}
 
 function attackFromArgs(args: Record<string, unknown>): AttackRequest {
   const mode = asString(args.attack_mode) ?? "dictionary";
   const cap = maxAttempts(args.max_attempts);
+  const engine = engineFromArgs(args);
   if (mode === "mask") {
     const mask = asString(args.mask);
     if (!mask || mask.length > 256) throw new Error("mask 攻击模式缺少有效 mask。");
     const custom1 = typeof args.custom1 === "string" ? args.custom1 : "";
     const custom2 = typeof args.custom2 === "string" ? args.custom2 : "";
-    if (custom1.length > 1024 || custom2.length > 1024) throw new Error("mask 自定义字符集过长。");
-    const parsed = parseMask({ mask, custom1, custom2 });
+    const custom3 = typeof args.custom3 === "string" ? args.custom3 : "";
+    const custom4 = typeof args.custom4 === "string" ? args.custom4 : "";
+    if (custom1.length > 1024 || custom2.length > 1024 || custom3.length > 1024 || custom4.length > 1024) throw new Error("mask 自定义字符集过长。");
+    const parsed = parseMask({ mask, custom1, custom2, custom3, custom4 });
     if (parsed.error) throw new Error(parsed.error);
-    return { attack: { mode, config: { mask, custom1, custom2 } }, cap };
+    return { attack: { mode, config: { mask, custom1, custom2, custom3, custom4 } }, cap, engine };
   }
   if (mode === "bruteforce") {
     const raw = isRecord(args.bruteforce) ? args.bruteforce : {};
@@ -205,7 +345,7 @@ function attackFromArgs(args: Record<string, unknown>): AttackRequest {
     const config = { digits: bool("digits", true), lower: bool("lower", true), upper: bool("upper", false), symbols: bool("symbols", false), customChars: typeof raw.customChars === "string" ? raw.customChars : "", minLength: num("minLength", 1), maxLength: num("maxLength", 4) };
     const estimate = estimateBruteForce(config);
     if (estimate.error) throw new Error(estimate.error);
-    return { attack: { mode, config }, cap };
+    return { attack: { mode, config }, cap, engine };
   }
   if (mode === "rules") {
     const words = boundedStrings(args.candidates, "candidates");
@@ -214,7 +354,7 @@ function attackFromArgs(args: Record<string, unknown>): AttackRequest {
     const presets = new Set(["capitalize","upper","lower","reverse","duplicate","appendDigits","appendYears","appendSymbols","leet"]);
     const enabled = Array.isArray(raw.enabledRules) ? raw.enabledRules.filter((x): x is RulePresetId => typeof x === "string" && presets.has(x as RulePresetId)) : [...presets] as RulePresetId[];
     if (!enabled.length) throw new Error("rules 攻击模式至少需要启用一条规则。");
-    return { attack: { mode, baseWords: words, config: { enabledRules: enabled, includeOriginal: raw.includeOriginal !== false } }, cap };
+    return { attack: { mode, baseWords: words, config: { enabledRules: enabled, includeOriginal: raw.includeOriginal !== false } }, cap, engine };
   }
   if (mode !== "dictionary") throw new Error(`不支持的 attack_mode：${mode}`);
   let candidates: string[] = [];
@@ -231,7 +371,7 @@ function attackFromArgs(args: Record<string, unknown>): AttackRequest {
   if (!candidates.length) throw new Error("dictionary 攻击模式需要 candidates 或 wordlist_ids。");
   if (candidates.length > MAX_INLINE_CANDIDATES) candidates = candidates.slice(0, MAX_INLINE_CANDIDATES);
   if (cap !== null) candidates = candidates.slice(0, cap);
-  return { attack: { mode, candidates }, cap };
+  return { attack: { mode, candidates }, cap, engine };
 }
 
 function pruneJobs(): void {
@@ -248,7 +388,7 @@ function finishJob(job: Job): void {
   if (job.finished) return;
   job.finished = true;
   const elapsedMs = Date.now() - job.startedAt;
-  history.unshift({ jobId: job.id, fileName: job.fileName, status: job.status, tried: job.tried, total: job.total, elapsedMs, password: job.password });
+  history.unshift({ jobId: job.id, fileName: job.fileName, engine: job.engine, status: job.status, tried: job.tried, total: job.total, elapsedMs, password: job.password });
   history.length = Math.min(history.length, MAX_HISTORY);
   pruneJobs();
 }
@@ -294,15 +434,74 @@ async function startCrack(args: unknown, context: McpServerContext): Promise<Rec
   if (!path) throw new Error("crack 缺少有效的 file_path。");
   const request = attackFromArgs(args);
   const id = `mcp-job-${nextJob++}`;
-  const job: Job = { id, status: "running", tried: 0, total: 0, startedAt: Date.now(), fileName: basename(path), cancelRequested: false, finished: false };
+  const job: Job = { id, engine: request.engine, status: "running", tried: 0, total: 0, startedAt: Date.now(), fileName: basename(path), cancelRequested: false, finished: false };
   jobs.set(id, job);
   try {
     const inspection = await inspectFileArchive(path, context);
     if (!inspection.crackable || !inspection.hash) throw new Error(inspection.unrecoverableReason ?? "该压缩包当前不可在本地碰撞。");
-    const keyspace = estimateAttackKeyspace(request.attack);
-    const capped = request.cap === null ? keyspace : keyspace < BigInt(request.cap) ? keyspace : BigInt(request.cap);
-    job.total = capped > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(capped);
-    void runJob(job, inspection.hash.target, request.attack, request.cap, context.verifyCandidate);
+
+    if (request.engine === "cpu") {
+      const keyspace = estimateAttackKeyspace(request.attack);
+      const capped = request.cap === null ? keyspace : keyspace < BigInt(request.cap) ? keyspace : BigInt(request.cap);
+      job.total = capped > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(capped);
+      void runJob(job, inspection.hash.target, request.attack, request.cap, context.verifyCandidate);
+      return { job_id: id, status: "running", total: job.total };
+    }
+
+    if (!inspection.hash.hashcatExportable || !inspection.hash.hashString) {
+      throw new Error("该压缩包的哈希无法导出为 hashcat 格式，暂不支持 gpu-local/gpu-remote 引擎。");
+    }
+    const hashString = inspection.hash.hashString;
+    const hashcatMode = inspection.hash.hashcatMode;
+    const limit = gpuLimitFromRequest(request);
+    const deviceMode = engineDeviceModeFromArgs(args);
+    const workloadProfile = engineWorkloadProfileFromArgs(args);
+    job.total = limit;
+
+    if (request.engine === "gpu-local") {
+      const detection = await context.detectHashcat(context.hashcatBin);
+      if (!detection.available) throw new Error("本机未检测到可用的 hashcat 可执行文件，请检查 NAIWAHASHKEY_MCP_HASHCAT_BIN 或先安装 hashcat。");
+      const handle = context.runHashcatJob({
+        hashcatBin: context.hashcatBin,
+        hashString,
+        hashcatMode,
+        attack: request.attack,
+        deviceMode,
+        workloadProfile,
+        gpuAvailable: detection.gpuAvailable,
+        detectedDevices: detection.devices,
+        limit,
+        onProgress: (progress) => {
+          job.tried = progress.tried;
+          if (progress.total) job.total = progress.total;
+        },
+      });
+      job.gpuHandle = handle;
+      void handle.result.then((result) => {
+        job.tried = result.tried;
+        if (result.total) job.total = result.total;
+        job.status = result.status;
+        if (result.status === "found") job.password = result.password;
+        if (result.status === "error") job.errorMessage = result.errorMessage;
+        finishJob(job);
+      });
+      return { job_id: id, status: "running", total: job.total };
+    }
+
+    const started = await remoteRequest(context, "/api/jobs", {
+      method: "POST",
+      body: {
+        hashString,
+        hashcatMode,
+        attack: request.attack,
+        deviceMode,
+        workloadProfile,
+        limit,
+      },
+    });
+    const remoteJobId = asString(started.jobId);
+    if (!remoteJobId) throw new Error("远程节点未返回有效的 jobId。");
+    job.remoteJobId = remoteJobId;
     return { job_id: id, status: "running", total: job.total };
   } catch (error) {
     jobs.delete(id);
@@ -310,11 +509,14 @@ async function startCrack(args: unknown, context: McpServerContext): Promise<Rec
   }
 }
 
-function jobResult(args: unknown): Record<string, unknown> {
+async function jobResult(args: unknown, context: McpServerContext): Promise<Record<string, unknown>> {
   if (!isRecord(args)) throw new Error("参数必须是对象。");
   const id = asString(args.job_id);
   const job = id ? jobs.get(id) : undefined;
   if (!job) throw new Error("未找到指定 job_id。");
+  if (job.engine === "gpu-remote" && job.remoteJobId && !job.finished) {
+    await refreshRemoteJob(job, context);
+  }
   const elapsedMs = Date.now() - job.startedAt;
   return {
     job_id: job.id, status: job.status, tried: job.tried, total: job.total,
@@ -325,26 +527,46 @@ function jobResult(args: unknown): Record<string, unknown> {
   };
 }
 
-function cancelJob(args: unknown): Record<string, unknown> {
+async function cancelJob(args: unknown, context: McpServerContext): Promise<Record<string, unknown>> {
   if (!isRecord(args)) throw new Error("cancel_job 参数必须是对象。");
   const id = asString(args.job_id);
   const job = id ? jobs.get(id) : undefined;
   if (!job) throw new Error("未找到指定 job_id。");
-  if (job.status === "running") {
-    job.cancelRequested = true;
-    job.status = "cancelling";
+  if (!job.finished) {
+    if (job.engine === "cpu") {
+      if (job.status === "running") {
+        job.cancelRequested = true;
+        job.status = "cancelling";
+      }
+    } else if (job.engine === "gpu-local") {
+      const handle = job.gpuHandle;
+      handle?.cancel();
+      if (handle) await handle.result;
+    } else if (job.engine === "gpu-remote" && job.remoteJobId) {
+      try {
+        await remoteRequest(context, `/api/jobs/${encodeURIComponent(job.remoteJobId)}/cancel`, { method: "POST" });
+      } catch (error) {
+        job.errorMessage = errorMessage(error);
+      }
+      await refreshRemoteJob(job, context);
+    }
   }
   return { job_id: id, status: job.status };
 }
 
 const crackProperties = {
   file_path: { type: "string" },
+  engine: { type: "string", enum: [...ENGINES] },
+  device_mode: { type: "string", enum: ["gpu", "auto", "cpu"] },
+  workload_profile: { type: "integer", minimum: 1, maximum: 4 },
   attack_mode: { type: "string", enum: ["dictionary", "mask", "bruteforce", "rules"] },
   candidates: { type: "array", items: { type: "string" }, maxItems: MAX_INLINE_CANDIDATES },
   wordlist_ids: { type: "array", items: { type: "string" }, maxItems: 32 },
   mask: { type: "string" },
   custom1: { type: "string" },
   custom2: { type: "string" },
+  custom3: { type: "string" },
+  custom4: { type: "string" },
   bruteforce: {
     type: "object",
     properties: {
@@ -364,21 +586,23 @@ const crackProperties = {
 
 const TOOLS = [
   { name: "extract_hash", description: "Inspect a local ZIP/RAR5/7z archive and extract its hashcat-compatible hash", inputSchema: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } },
-  { name: "crack", description: "Start a bounded offline archive password recovery job", inputSchema: { type: "object", properties: crackProperties, required: ["file_path"] } },
+  { name: "crack", description: "Start a bounded archive password recovery job on the CPU sandbox, a local GPU (hashcat), or a remote GPU worker", inputSchema: { type: "object", properties: crackProperties, required: ["file_path"] } },
   { name: "get_job", description: "Get recovery job status and result", inputSchema: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] } },
   { name: "cancel_job", description: "Cancel a running recovery job", inputSchema: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] } },
-  { name: "list_history", description: "List recent offline MCP recovery history", inputSchema: { type: "object", properties: {} } },
+  { name: "list_history", description: "List recent MCP recovery history", inputSchema: { type: "object", properties: {} } },
   { name: "list_wordlists", description: "List built-in wordlists", inputSchema: { type: "object", properties: {} } },
+  { name: "detect_engine", description: "Detect which crack engines (cpu / gpu-local / gpu-remote) are currently available", inputSchema: { type: "object", properties: { engine: { type: "string", enum: [...ENGINES] } } } },
 ];
 
 async function callTool(name: string, args: unknown, context: McpServerContext): Promise<unknown> {
   switch (name) {
     case "extract_hash": return extractHash(args, context);
     case "crack": return startCrack(args, context);
-    case "get_job": return jobResult(args);
-    case "cancel_job": return cancelJob(args);
+    case "get_job": return jobResult(args, context);
+    case "cancel_job": return cancelJob(args, context);
     case "list_history": return { history: history.map(({ password, ...record }) => record) };
     case "list_wordlists": return { wordlists: BUILTIN_WORDLISTS.map((list) => ({ id: list.id, name: list.name, count: list.count, description: list.description })) };
+    case "detect_engine": return detectEngine(args, context);
     default: throw new Error(`未知 MCP 工具：${name}`);
   }
 }
@@ -431,6 +655,12 @@ export function createMcpServer(options: McpServerOptions = {}) {
     allowedRoot: resolve(options.allowedRoot ?? process.env.NAIWAHASHKEY_MCP_ROOT ?? process.cwd()),
     verifyCandidate: options.verifyCandidate ?? defaultVerifyCandidate,
     inspectArchive: options.inspectArchive ?? defaultInspectArchive,
+    hashcatBin: options.hashcatBin ?? process.env.NAIWAHASHKEY_MCP_HASHCAT_BIN ?? "hashcat",
+    remoteEndpoint: options.remoteEndpoint ?? process.env.NAIWAHASHKEY_MCP_REMOTE_ENDPOINT ?? null,
+    remoteToken: options.remoteToken ?? process.env.NAIWAHASHKEY_MCP_REMOTE_TOKEN ?? null,
+    detectHashcat: options.detectHashcat ?? defaultDetectHashcat,
+    runHashcatJob: options.runHashcatJob ?? defaultRunHashcatJob,
+    fetchFn: options.fetchFn ?? fetch,
   };
   return { handle: (value: unknown) => handleJsonRpc(value, context) };
 }

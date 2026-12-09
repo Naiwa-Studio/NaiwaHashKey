@@ -2,16 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { estimateAttackKeyspace, estimateBruteForce, estimateRules, hashcatRuleLines, iterateAttackCandidates, iterateBruteForce, iterateMask, iterateRules, parseMask } from "../src/core/crack/generators.ts";
 
-const empty = { custom1: "", custom2: "" };
+const empty = { custom1: "", custom2: "", custom3: "", custom4: "" };
 
 test("mask placeholders, escaping, custom charsets, exact keyspace and streaming order", () => {
-  const parsed = parseMask({ mask: "a?d??x?1", custom1: "Z", custom2: "" });
+  const parsed = parseMask({ mask: "a?d??x?1", custom1: "Z", custom2: "", custom3: "", custom4: "" });
   assert.equal(parsed.error, null);
   assert.equal(parsed.keyspace, 10n);
   assert.deepEqual(parsed.preview.slice(0, 4), ["a0?xZ","a1?xZ","a2?xZ","a3?xZ"]);
   assert.deepEqual([...iterateMask({ mask: "?d?d", ...empty })].slice(0, 12), ["00","01","02","03","04","05","06","07","08","09","10","11"]);
-  assert.equal(parseMask({ mask: "?1", custom1: "", custom2: "x" }).error?.includes("?1"), true);
+  assert.equal(parseMask({ mask: "?1", custom1: "", custom2: "x", custom3: "", custom4: "" }).error?.includes("?1"), true);
   assert.equal(parseMask({ mask: "?q", ...empty }).error?.includes("?q"), true);
+  assert.equal(parseMask({ mask: "?3?4", custom1: "", custom2: "", custom3: "AB", custom4: "cd" }).keyspace, 4n);
 });
 
 test("bruteforce dedupes charset, validates lengths, estimates exact sum and streams O(1)", () => {

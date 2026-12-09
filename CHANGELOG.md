@@ -2,6 +2,22 @@
 
 All notable user-facing changes to NaiwaHashKey are documented in this file.
 
+## [Unreleased]
+
+### Added
+- Bundled official Hashcat binary inside the Linux `.deb` release build (same download/verify pipeline as Windows), so Linux now works out of the box like Windows.
+- Mask attack custom charset slots `?3`/`?4` (hashcat-compatible, in addition to the existing `?1`/`?2`), for fully arbitrary per-position character sets.
+- `detect_engine` MCP tool and a new `engine` parameter (`cpu` / `gpu-local` / `gpu-remote`) on the `crack` MCP tool, letting AI agents run real GPU-accelerated Hashcat jobs (local or via a configured remote worker) instead of only the CPU sandbox.
+- Published `naiwahashkey-mcp` as an npm package with one-command install (`claude mcp add` / `codex mcp add` with `npx -y naiwahashkey-mcp@latest`).
+- Remote worker `/api/vitals` endpoint and a live GPU temperature/utilization/system-memory ring display in Settings for connected remote GPU nodes.
+- Weekly automated check for new upstream Hashcat releases, opening a PR to bump the bundled version when one is found.
+- Portuguese, Japanese, Russian, and Spanish README translations (`README.pt.md`, `README.ja.md`, `README.ru.md`, `README.es.md`), alongside the existing English and Chinese versions.
+
+### Changed
+- macOS no longer guides users toward a local Hashcat install; the app now points to the remote Linux GPU worker instead (official Hashcat releases ship no macOS binary).
+- Rewrote the README (all 6 languages) for first-time users: a short plain-language intro, a 3-step install guide, and a one-command MCP setup section up top, with the full technical reference moved into a collapsible "Advanced" section.
+- Release notes are now a collapsible, per-language section for each of the 6 supported languages, with simplified beginner-friendly wording.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

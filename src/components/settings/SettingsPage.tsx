@@ -7,6 +7,7 @@ import type {
   HashcatWorkloadProfile,
   LocalHashcatStatus,
   RemoteWorkerState,
+  RemoteWorkerVitals,
   ThemeMode,
 } from "../../core/types.ts";
 import { APP_VERSION } from "../../core/updateCheck.ts";
@@ -20,6 +21,12 @@ import {
   IconSun,
 } from "../icons/Icons.tsx";
 import { PageShell } from "../layout/PageShell.tsx";
+import { RemoteVitalsRings } from "./RemoteVitalsRings.tsx";
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
+}
 
 interface SettingsPageProps {
   settings: AppSettings;
@@ -27,6 +34,7 @@ interface SettingsPageProps {
   engineKind?: EngineKind;
   localStatus?: LocalHashcatStatus | null;
   remoteState?: RemoteWorkerState;
+  remoteVitals?: RemoteWorkerVitals | null;
   updateState?: UpdateCheckState;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onClearHistory: () => void;
@@ -66,6 +74,7 @@ export function SettingsPage({
   engineKind = "browser",
   localStatus = null,
   remoteState = DEFAULT_REMOTE_STATE,
+  remoteVitals = null,
   updateState = { status: "idle", currentVersion: APP_VERSION },
   onUpdateSettings,
   onClearHistory,
@@ -263,6 +272,7 @@ export function SettingsPage({
                 ))}
               </div>
             )}
+            <RemoteVitalsRings vitals={remoteVitals} />
           </div>
         )}
 
@@ -430,6 +440,25 @@ export function SettingsPage({
                   </span>
                 ))}
               </div>
+            )}
+          </div>
+        )}
+
+        {localStatus && !localStatus.available && (
+          <div className="remote-status-box" style={{ marginTop: 12 }}>
+            <div className="remote-status-meta">
+              <strong>未检测到本机 Hashcat</strong>
+            </div>
+            {isMacPlatform() ? (
+              <p style={{ margin: "6px 0 0" }}>
+                Hashcat 官方发行版不提供 macOS 二进制，本机无法直接跑 GPU 破解。请在上方
+                「远程 Linux GPU 节点」配置一台远程算力机；如果你自己在 <code>PATH</code> 里装好了
+                Hashcat（例如自行编译），刷新后本机检测仍会自动找到并使用它。
+              </p>
+            ) : (
+              <p style={{ margin: "6px 0 0" }}>
+                请参考 README 中的「自行配置 Hashcat」一节完成安装，或在上方配置「远程 Linux GPU 节点」使用远程算力。
+              </p>
             )}
           </div>
         )}
