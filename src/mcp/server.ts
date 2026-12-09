@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, realpathSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { inspectArchive as defaultInspectArchive } from "../core/archive.ts";
 import { verifyCandidate as defaultVerifyCandidate } from "../core/crack/verify.ts";
 import { iterateAttackCandidates, estimateAttackKeyspace, parseMask, estimateBruteForce } from "../core/crack/generators.ts";
 import { detectHashcat as defaultDetectHashcat, runHashcatJob as defaultRunHashcatJob } from "../core/crack/hashcatRunner.ts";
 import type { HashcatRunHandle } from "../core/crack/hashcatRunner.ts";
+import { normalizeRemoteEndpoint } from "../core/crack/remoteEngine.ts";
 import { BUILTIN_WORDLISTS } from "../core/wordlist.ts";
 import type { AttackSpec, ArchiveCrackTarget, RulePresetId, HashcatDeviceMode, HashcatWorkloadProfile } from "../core/types.ts";
 
@@ -73,7 +75,7 @@ export function sanitizeMcpErrorMessage(message: string): string {
     .replaceAll(process.cwd(), "<工作目录>")
     .replace(/\\\\[^\s"'`()]+/g, "<路径>")
     .replace(/\b[A-Za-z]:[\\/][^\s"'`()]+/g, "<路径>")
-    .replace(/\/[^\s"'`()]+/g, "<路径>");
+    .replace(/(?<!https?:)(?<!https?:\/)\/[^\s"'`()]+/g, "<路径>");
 }
 function errorMessage(error: unknown): string { return sanitizeMcpErrorMessage(rawErrorMessage(error)); }
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -231,7 +233,9 @@ function gpuLimitFromRequest(request: AttackRequest): number {
 
 async function remoteRequest(context: McpServerContext, path: string, init: { method: string; body?: unknown }): Promise<Record<string, unknown>> {
   if (!context.remoteEndpoint) throw new Error("engine 为 gpu-remote 时必须配置 NAIWAHASHKEY_MCP_REMOTE_ENDPOINT 环境变量。");
-  const base = context.remoteEndpoint.replace(/\/+$/, "");
+  const normalized = normalizeRemoteEndpoint(context.remoteEndpoint);
+  if (!normalized.ok) throw new Error(normalized.error);
+  const base = normalized.url;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (context.remoteToken) headers.Authorization = `Bearer ${context.remoteToken}`;
   let httpResponse: Response;
@@ -700,7 +704,17 @@ export async function runStdioServer(input = process.stdin, output = process.std
   }
 }
 
-if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
+export function isDirectCliExecution(metaUrl: string, argv1: string | undefined): boolean {
+  if (!argv1) return false;
+  const modulePath = fileURLToPath(metaUrl);
+  try {
+    return realpathSync(modulePath) === realpathSync(argv1);
+  } catch {
+    return resolve(modulePath) === resolve(argv1);
+  }
+}
+
+if (isDirectCliExecution(import.meta.url, process.argv[1])) {
   runStdioServer().catch((error) => {
     console.error(errorMessage(error));
     process.exitCode = 1;

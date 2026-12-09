@@ -5,7 +5,8 @@ import { copyFileSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspectArchive } from "../src/core/archive.ts";
-import { createMcpServer, sanitizeMcpErrorMessage } from "../src/mcp/server.ts";
+import { createMcpServer, isDirectCliExecution, sanitizeMcpErrorMessage } from "../src/mcp/server.ts";
+import { pathToFileURL } from "node:url";
 
 interface RpcReply { id?: number; result?: { structuredContent?: Record<string, unknown>; tools?: unknown[]; protocolVersion?: string }; error?: { code?: number; message: string } }
 async function rpc(lines: string[]): Promise<RpcReply[]> {
@@ -352,4 +353,37 @@ test("MCP crack with engine gpu-remote without a configured endpoint fails fast"
   });
   assert.equal(Boolean(started.error), true);
   assert.match(started.error!.message, /NAIWAHASHKEY_MCP_REMOTE_ENDPOINT/);
+});
+
+test("MCP gpu-remote rejects plaintext http:// non-loopback endpoints", async () => {
+  let called = false;
+  const server = createMcpServer({
+    remoteEndpoint: "http://192.168.1.50:8787",
+    remoteToken: "secret-token",
+    fetchFn: (async () => {
+      called = true;
+      return new Response("{}");
+    }) as unknown as typeof fetch,
+  });
+  const detected = await callToolInProcess(server, 1, "detect_engine", { engine: "gpu-remote" });
+  assert.equal(detected.error, undefined);
+  const remote = detected.result?.structuredContent?.["gpu-remote"] as Record<string, unknown>;
+  assert.equal(remote.available, false);
+  assert.match(String(remote.errorMessage), /https:\/\//);
+  assert.equal(called, false);
+});
+
+test("isDirectCliExecution resolves symlinks so npx bin launchers start the stdio server", () => {
+  const dir = mkdtempSync(join(tmpdir(), "naiwahashkey-mcp-bin-"));
+  try {
+    const target = join(dir, "naiwahashkey-mcp.mjs");
+    const link = join(dir, "naiwahashkey-mcp");
+    writeFileSync(target, "// stub\n");
+    symlinkSync(target, link);
+    assert.equal(isDirectCliExecution(pathToFileURL(target).href, target), true);
+    assert.equal(isDirectCliExecution(pathToFileURL(target).href, link), true);
+    assert.equal(isDirectCliExecution(pathToFileURL(target).href, join(dir, "other.mjs")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

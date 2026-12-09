@@ -758,6 +758,16 @@ fn make_std_command(program: &Path, working_dir: Option<&Path>) -> StdCommand {
     let mut cmd = StdCommand::new(program);
     if let Some(dir) = working_dir {
         cmd.current_dir(dir);
+        #[cfg(target_os = "linux")]
+        {
+            let mut paths = vec![dir.to_path_buf()];
+            if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                paths.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("LD_LIBRARY_PATH", joined);
+            }
+        }
     }
     #[cfg(windows)]
     {

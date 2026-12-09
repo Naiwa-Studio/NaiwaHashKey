@@ -125,11 +125,10 @@ jobs:
       - name: Download and verify official Hashcat bundle
         if: matrix.bundle_hashcat == 'true'
         shell: bash
-        env:
-          HASHCAT_VERSION: "8.1.0"
-          HASHCAT_SHA256: "876b8f03c980580a5293334476ddf9ebf5781c4f730c87373c1b4d44eeea97a0"
         run: |
           set -euo pipefail
+          # shellcheck source=.github/hashcat-version.env
+          source .github/hashcat-version.env
           WORK_DIR="$(mktemp -d)"
           trap 'rm -rf "$WORK_DIR"' EXIT
           ARCHIVE="${WORK_DIR}/hashcat-${HASHCAT_VERSION}.7z"
@@ -139,17 +138,20 @@ jobs:
           rm -rf src-tauri/vendor/hashcat
           mkdir -p src-tauri/vendor
           mv "${WORK_DIR}/extract/hashcat-${HASHCAT_VERSION}" src-tauri/vendor/hashcat
-          # Strip the other platform's binary and example files while keeping full runtime + MIT license
-          rm -f src-tauri/vendor/hashcat/libhashcat.* \
-                src-tauri/vendor/hashcat/example*
+          # Strip example files and opposite-platform binaries while keeping the active platform's runtime + MIT license
+          rm -f src-tauri/vendor/hashcat/example* \
+                src-tauri/vendor/hashcat/libhashcat*.dylib
           if [ "${{ runner.os }}" = "Windows" ]; then
-            rm -f src-tauri/vendor/hashcat/hashcat.bin
+            rm -f src-tauri/vendor/hashcat/hashcat.bin \
+                  src-tauri/vendor/hashcat/libhashcat.so*
             test -f src-tauri/vendor/hashcat/hashcat.exe
             (cd src-tauri/vendor/hashcat && ./hashcat.exe --version)
           else
-            rm -f src-tauri/vendor/hashcat/hashcat.exe
+            rm -f src-tauri/vendor/hashcat/hashcat.exe \
+                  src-tauri/vendor/hashcat/hashcat-*.dll
             chmod +x src-tauri/vendor/hashcat/hashcat.bin
             test -f src-tauri/vendor/hashcat/hashcat.bin
+            (cd src-tauri/vendor/hashcat && LD_LIBRARY_PATH=".:${LD_LIBRARY_PATH:-}" ./hashcat.bin --version)
           fi
 
       - name: Build Tauri bundles

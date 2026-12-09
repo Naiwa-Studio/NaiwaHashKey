@@ -4560,10 +4560,11 @@ var init_zip_reader = __esm({
 });
 
 // src/mcp/server.ts
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, realpathSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import process2 from "node:process";
+import { fileURLToPath } from "node:url";
 
 // src/core/crc32.ts
 var CRC32_POLY = 3988292384;
@@ -12996,6 +12997,63 @@ function runHashcatJob(opts) {
   };
 }
 
+// src/core/crack/remoteEngine.ts
+function isLoopbackHost(hostname) {
+  const lower = hostname.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]";
+}
+function normalizeRemoteEndpoint(input) {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return { ok: false, error: "\u8BF7\u5148\u586B\u5199\u8FDC\u7A0B GPU \u8282\u70B9\u7AEF\u53E3\u6216\u5730\u5740\uFF08\u5982 127.0.0.1:8787\uFF09\u3002" };
+  }
+  let candidate = trimmed;
+  if (/^\d{1,5}$/.test(trimmed)) {
+    const port = Number.parseInt(trimmed, 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, error: "\u7AEF\u53E3\u53F7\u5FC5\u987B\u5728 1 \u5230 65535 \u4E4B\u95F4\u3002" };
+    }
+    candidate = `http://127.0.0.1:${port}`;
+  } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    candidate = `http://${trimmed}`;
+  }
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return { ok: false, error: "\u8FDC\u7A0B\u8282\u70B9\u5730\u5740\u683C\u5F0F\u65E0\u6548\uFF0C\u8BF7\u586B\u5199\u5982 127.0.0.1:8787 \u6216 https://host:port\u3002" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "\u8FDC\u7A0B\u8282\u70B9\u4EC5\u652F\u6301 http://\uFF08\u4EC5\u672C\u673A\u56DE\u73AF\uFF09\u6216 https:// \u534F\u8BAE\u3002" };
+  }
+  if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
+    return {
+      ok: false,
+      error: "\u4E3A\u4FDD\u62A4\u8BBF\u95EE\u5BC6\u94A5\u4E0E\u54C8\u5E0C\u5B89\u5168\uFF0C\u975E\u672C\u673A\u5730\u5740\u5FC5\u987B\u4F7F\u7528 https://\uFF0C\u6216\u901A\u8FC7 SSH \u7AEF\u53E3\u8F6C\u53D1\u8FDE\u63A5 127.0.0.1\u3002"
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "\u8BF7\u52FF\u5728\u5730\u5740\u4E2D\u5D4C\u5165\u7528\u6237\u540D\u6216\u5BC6\u7801\uFF0C\u8BF7\u4F7F\u7528\u72EC\u7ACB\u7684\u8BBF\u95EE\u5BC6\u94A5\uFF08Token\uFF09\u3002" };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, error: "\u8FDC\u7A0B\u8282\u70B9\u5730\u5740\u4E0D\u80FD\u5305\u542B\u67E5\u8BE2\u53C2\u6570\u6216\u951A\u70B9\u3002" };
+  }
+  if (!parsed.hostname) {
+    return { ok: false, error: "\u8FDC\u7A0B\u8282\u70B9\u7F3A\u5C11\u4E3B\u673A\u540D\u3002" };
+  }
+  if (parsed.port) {
+    const port = Number.parseInt(parsed.port, 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, error: "\u8FDC\u7A0B\u8282\u70B9\u7AEF\u53E3\u53F7\u65E0\u6548\u3002" };
+    }
+  }
+  const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+  return {
+    ok: true,
+    url: `${parsed.protocol}//${parsed.host}${normalizedPath}`
+  };
+}
+
 // src/core/storage.ts
 var memoryBacking = /* @__PURE__ */ new Map();
 var MemoryStorage = class {
@@ -13248,7 +13306,7 @@ function rawErrorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 function sanitizeMcpErrorMessage(message) {
-  return message.replaceAll(process2.cwd(), "<\u5DE5\u4F5C\u76EE\u5F55>").replace(/\\\\[^\s"'`()]+/g, "<\u8DEF\u5F84>").replace(/\b[A-Za-z]:[\\/][^\s"'`()]+/g, "<\u8DEF\u5F84>").replace(/\/[^\s"'`()]+/g, "<\u8DEF\u5F84>");
+  return message.replaceAll(process2.cwd(), "<\u5DE5\u4F5C\u76EE\u5F55>").replace(/\\\\[^\s"'`()]+/g, "<\u8DEF\u5F84>").replace(/\b[A-Za-z]:[\\/][^\s"'`()]+/g, "<\u8DEF\u5F84>").replace(/(?<!https?:)(?<!https?:\/)\/[^\s"'`()]+/g, "<\u8DEF\u5F84>");
 }
 function errorMessage(error) {
   return sanitizeMcpErrorMessage(rawErrorMessage(error));
@@ -13400,7 +13458,9 @@ function gpuLimitFromRequest(request) {
 }
 async function remoteRequest(context, path2, init) {
   if (!context.remoteEndpoint) throw new Error("engine \u4E3A gpu-remote \u65F6\u5FC5\u987B\u914D\u7F6E NAIWAHASHKEY_MCP_REMOTE_ENDPOINT \u73AF\u5883\u53D8\u91CF\u3002");
-  const base = context.remoteEndpoint.replace(/\/+$/, "");
+  const normalized = normalizeRemoteEndpoint(context.remoteEndpoint);
+  if (!normalized.ok) throw new Error(normalized.error);
+  const base = normalized.url;
   const headers = { "Content-Type": "application/json" };
   if (context.remoteToken) headers.Authorization = `Bearer ${context.remoteToken}`;
   let httpResponse;
@@ -13880,7 +13940,16 @@ async function runStdioServer(input = process2.stdin, output = process2.stdout) 
     }
   }
 }
-if (process2.argv[1] && new URL(import.meta.url).pathname === process2.argv[1]) {
+function isDirectCliExecution(metaUrl, argv1) {
+  if (!argv1) return false;
+  const modulePath = fileURLToPath(metaUrl);
+  try {
+    return realpathSync(modulePath) === realpathSync(argv1);
+  } catch {
+    return resolve(modulePath) === resolve(argv1);
+  }
+}
+if (isDirectCliExecution(import.meta.url, process2.argv[1])) {
   runStdioServer().catch((error) => {
     console.error(errorMessage(error));
     process2.exitCode = 1;
@@ -13888,6 +13957,7 @@ if (process2.argv[1] && new URL(import.meta.url).pathname === process2.argv[1]) 
 }
 export {
   createMcpServer,
+  isDirectCliExecution,
   runStdioServer,
   sanitizeMcpErrorMessage
 };
