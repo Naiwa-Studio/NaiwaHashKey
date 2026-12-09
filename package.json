@@ -15,7 +15,7 @@
     "mcp": "node src/mcp/server.ts"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/api": "^2.13.0",
     "@zip.js/zip.js": "^2.25.1",
     "fflate": "^0.8.4",
     "react": "^19.1.0",
