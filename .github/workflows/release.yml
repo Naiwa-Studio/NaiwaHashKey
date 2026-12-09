@@ -231,12 +231,12 @@ jobs:
           - **Linux GPU Remote Worker**: Download `naiwahashkey-remote-worker-*.tar.gz` (zero npm dependencies, Node.js 18+) and run `bash remote-worker/start.sh --port 8787` on your Linux GPU machine.
           EOF
           )
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" release-artifacts/* --clobber
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-artifacts/* --clobber -R "$GITHUB_REPOSITORY"
           else
             if [ "$IS_DRAFT" = "true" ]; then
-              gh release create "$RELEASE_TAG" release-artifacts/* --title "NaiwaHashKey $RELEASE_TAG" --notes "$NOTES" --draft
+              gh release create "$RELEASE_TAG" release-artifacts/* --title "NaiwaHashKey $RELEASE_TAG" --notes "$NOTES" --draft -R "$GITHUB_REPOSITORY"
             else
-              gh release create "$RELEASE_TAG" release-artifacts/* --title "NaiwaHashKey $RELEASE_TAG" --notes "$NOTES"
+              gh release create "$RELEASE_TAG" release-artifacts/* --title "NaiwaHashKey $RELEASE_TAG" --notes "$NOTES" -R "$GITHUB_REPOSITORY"
             fi
           fi
