@@ -431,7 +431,13 @@ test("remote-worker/start.sh passes token via NAIWAHASHKEY_TOKEN env var instead
 
 test("verifyBearerToken enforces exact constant-time Bearer token match", () => {
   assert.equal(verifyBearerToken("Bearer nwk_secret_123", "nwk_secret_123"), true);
+  assert.equal(verifyBearerToken("bearer   nwk_secret_123  ", "nwk_secret_123"), true);
+  assert.equal(verifyBearerToken("Bearer\tnwk_secret_123", "nwk_secret_123"), true);
   assert.equal(verifyBearerToken("Bearer nwk_wrong", "nwk_secret_123"), false);
+  assert.equal(verifyBearerToken("Bearernwk_secret_123", "nwk_secret_123"), false);
+  assert.equal(verifyBearerToken("Bearer   ", "nwk_secret_123"), false);
+  assert.equal(verifyBearerToken("Bearer nwk_secret_123\n", "nwk_secret_123"), false);
+  assert.equal(verifyBearerToken(`Bearer ${" ".repeat(50_000)}\n`, "nwk_secret_123"), false);
   assert.equal(verifyBearerToken("Basic abc", "nwk_secret_123"), false);
   assert.equal(verifyBearerToken(undefined, "nwk_secret_123"), false);
 });

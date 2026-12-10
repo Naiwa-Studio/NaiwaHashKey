@@ -155,8 +155,9 @@ test("AboutSponsor renders the verbatim legal disclaimer and Apache-2.0 license"
   assert.equal(markup.includes("请勿用于未经授权访问他人数据"), true);
   assert.equal(markup.includes("Apache-2.0"), true);
   assert.equal(markup.includes("纯自愿捐赠"), true);
-  assert.equal(markup.includes("https://ifdian.net/a/naiwalol"), true);
-  assert.equal(markup.includes("https://ko-fi.com/naiwalol"), true);
+  const hrefs = new Set(Array.from(markup.matchAll(/href="([^"]+)"/g), (match) => match[1]));
+  assert.equal(hrefs.has("https://ifdian.net/a/naiwalol"), true);
+  assert.equal(hrefs.has("https://ko-fi.com/naiwalol"), true);
 });
 
 test("SettingsPage renders theme, plaintext-history, clear-history, GPU defaults, remote SSH guide, update check, and version controls", () => {

@@ -96,23 +96,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config libssl-dev
 
+      # Release builds intentionally avoid Actions caches when checking out a
+      # tag ref so builds stay clean and cannot read or poison shared caches.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          key: ${{ matrix.label }}
 
       - name: Download and verify official Hashcat bundle
         if: matrix.bundle_hashcat == 'true'
@@ -246,11 +241,11 @@ jobs:
           ref: ${{ needs.validate-tag.outputs.checkout_ref }}
           persist-credentials: false
 
+      # Avoid Actions cache on dynamic tag checkout to prevent cache poisoning.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Build and package remote worker
         env:

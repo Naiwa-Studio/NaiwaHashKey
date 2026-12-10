@@ -638,9 +638,11 @@ function sha256Digest(value) {
 }
 function verifyBearerToken(authHeader, expectedToken) {
   if (!authHeader || !expectedToken) return false;
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) return false;
-  const provided = match[1].trim();
+  if (authHeader.includes("\r") || authHeader.includes("\n")) return false;
+  if (authHeader.length < 7 || authHeader.slice(0, 6).toLowerCase() !== "bearer") return false;
+  const separator = authHeader[6];
+  if (separator !== " " && separator !== "	") return false;
+  const provided = authHeader.slice(7).trim();
   if (!provided) return false;
   return timingSafeEqual(sha256Digest(provided), sha256Digest(expectedToken));
 }
