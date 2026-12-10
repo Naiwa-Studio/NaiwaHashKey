@@ -15,8 +15,16 @@ export interface RecoveryEngineStartOptions {
   hashcatMode?: number;
   deviceMode?: HashcatDeviceMode;
   workloadProfile?: HashcatWorkloadProfile;
+  /** GPU temperature abort threshold in °C (default 95; 0 = --hwmon-disable) */
+  hwmonTempAbort?: number;
   remoteEndpoint?: string;
   remoteToken?: string;
+  /** Skip the first N candidates when resuming a previously interrupted run */
+  skip?: number;
+  /** Persistent Hashcat session identifier for native --session / --restore checkpointing */
+  sessionId?: string;
+  /** When true and a persisted session restore file exists, restore directly from Hashcat checkpoint */
+  restoreSession?: boolean;
   onProgress: (progress: CrackProgress) => void;
   onComplete: (result: CrackResult) => void;
 }
@@ -31,7 +39,7 @@ export interface RecoveryEngine {
 }
 
 export type RecoveryWorkerInboundMessage =
-  | { type: "start"; target: ArchiveCrackTarget; candidates?: string[]; attack?: AttackSpec }
+  | { type: "start"; target: ArchiveCrackTarget; candidates?: string[]; attack?: AttackSpec; skip?: number }
   | { type: "pause" }
   | { type: "resume" }
   | { type: "cancel" };

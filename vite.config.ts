@@ -12,6 +12,7 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
+    chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -20,6 +21,9 @@ export default defineConfig({
           }
           if (id.includes("node_modules/@zip.js") || id.includes("node_modules/fflate")) {
             return "archive-vendor";
+          }
+          if (id.includes("/src/core/wordlists/") || id.includes("\\src\\core\\wordlists\\")) {
+            return "wordlists-data";
           }
         },
       },

@@ -57,6 +57,10 @@ interface StartHashcatJobPayload {
   attack: AttackSpec;
   deviceMode: HashcatDeviceMode;
   workloadProfile: HashcatWorkloadProfile;
+  hwmonTempAbort?: number;
+  skip?: number;
+  sessionId?: string;
+  restoreSession?: boolean;
 }
 
 const UNAVAILABLE_LOCAL_STATUS: LocalHashcatStatus = {
@@ -440,6 +444,10 @@ export class TauriHashcatEngine implements RecoveryEngine {
       attack: options.attack!,
       deviceMode: options.deviceMode ?? "gpu",
       workloadProfile: options.workloadProfile ?? 3,
+      ...(options.hwmonTempAbort !== undefined ? { hwmonTempAbort: options.hwmonTempAbort } : {}),
+      ...(options.skip && options.skip > 0 ? { skip: Math.floor(options.skip) } : {}),
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(options.restoreSession ? { restoreSession: true } : {}),
     };
     try {
       await this.invokeFn("start_hashcat_job", { ...payload });

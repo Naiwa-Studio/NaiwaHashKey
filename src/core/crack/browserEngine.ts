@@ -74,7 +74,10 @@ export class BrowserRecoveryEngine implements RecoveryEngine {
         ? estimateAttackKeyspace(options.attack)
         : BigInt(options.candidates?.length ?? 0);
       const total = keyspace > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(keyspace);
-      this.lastProgress = initialProgress(total);
+      const skip = typeof options.skip === "number" && Number.isFinite(options.skip) && options.skip > 0
+        ? Math.min(Math.floor(options.skip), total)
+        : 0;
+      this.lastProgress = { ...initialProgress(total), tried: skip };
       this.totalCandidates = total;
       worker = this.createWorker();
     } catch (error) {
@@ -112,6 +115,7 @@ export class BrowserRecoveryEngine implements RecoveryEngine {
         target: options.target,
         candidates: options.candidates,
         attack: options.attack,
+        skip: options.skip,
       });
     } catch (error) {
       this.finishError(describeFailure(error, "无法向浏览器碰撞 Worker 发送启动消息。"));

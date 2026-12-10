@@ -90,9 +90,14 @@ export function DropZone({
         </button>
       ) : (
         <section
-          className="file-summary"
+          className={`file-summary${isDragging ? " is-dragging" : ""}`}
           aria-label="已选文件摘要"
+          onDragEnter={(event) => {
+            event.preventDefault();
+            if (!disabled) setIsDragging(true);
+          }}
           onDragOver={(event) => event.preventDefault()}
+          onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
         >
           <div className="file-summary-meta">
@@ -104,6 +109,7 @@ export function DropZone({
               <span>
                 {formatBytes(selectedFile.size)}
                 {selectedFile.encryptionLabel ? ` · ${selectedFile.encryptionLabel}` : ""}
+                {" · 可直接拖入新文件替换"}
               </span>
             </div>
           </div>

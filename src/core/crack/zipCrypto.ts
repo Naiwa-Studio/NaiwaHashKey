@@ -12,42 +12,52 @@ function finalizeCrc32(internalState: number): number {
   return (internalState ^ 0xffffffff) >>> 0;
 }
 
-type ZipCryptoKeys = [number, number, number];
+export type ZipCryptoKeys = [number, number, number];
 
 interface ZipCryptoDecryptor {
   keys: ZipCryptoKeys;
 }
 
-function createKeys(password: Uint8Array): ZipCryptoKeys {
+export function createZipCryptoKeys(password: Uint8Array): ZipCryptoKeys {
   const keys: ZipCryptoKeys = [0x12345678, 0x23456789, 0x34567890];
-  for (const byte of password) updateKeys(keys, byte);
+  for (const byte of password) updateZipCryptoKeys(keys, byte);
   return keys;
 }
 
-function updateKeys(keys: ZipCryptoKeys, plainByte: number): void {
+export function updateZipCryptoKeys(keys: ZipCryptoKeys, plainByte: number): void {
   keys[0] = crc32UpdateByte(keys[0], plainByte);
   keys[1] = (keys[1] + (keys[0] & 0xff)) >>> 0;
   keys[1] = (Math.imul(keys[1], 134775813) + 1) >>> 0;
   keys[2] = crc32UpdateByte(keys[2], (keys[1] >>> 24) & 0xff);
 }
 
-function decryptByte(keys: ZipCryptoKeys): number {
+export function decryptZipCryptoByte(keys: ZipCryptoKeys): number {
   const temp = (keys[2] | 2) >>> 0;
   return (Math.imul(temp, temp ^ 1) >>> 8) & 0xff;
 }
 
 function createDecryptor(password: string): ZipCryptoDecryptor {
-  return { keys: createKeys(new TextEncoder().encode(password)) };
+  return { keys: createZipCryptoKeys(new TextEncoder().encode(password)) };
 }
 
 function decryptChunk(decryptor: ZipCryptoDecryptor, encrypted: Uint8Array): Uint8Array {
   const plain = new Uint8Array(encrypted.length);
   for (let index = 0; index < encrypted.length; index += 1) {
-    const plainByte = encrypted[index] ^ decryptByte(decryptor.keys);
+    const plainByte = encrypted[index] ^ decryptZipCryptoByte(decryptor.keys);
     plain[index] = plainByte;
-    updateKeys(decryptor.keys, plainByte);
+    updateZipCryptoKeys(decryptor.keys, plainByte);
   }
   return plain;
+}
+
+export function decryptZipCryptoEntryWithKeys(
+  encryptedData: Uint8Array,
+  initialKeys: ZipCryptoKeys,
+): Uint8Array {
+  return decryptChunk(
+    { keys: [initialKeys[0] >>> 0, initialKeys[1] >>> 0, initialKeys[2] >>> 0] },
+    encryptedData,
+  );
 }
 
 /**
@@ -140,7 +150,10 @@ function verifyDeflatePayload(
  * CRCed incrementally and are never materialized as a whole, while declared
  * sizes above the browser safety bounds are rejected up front.
  */
-export function verifyZipCryptoCandidate(target: ZipCryptoCrackTarget, password: string): boolean {
+export function verifyZipCryptoWithKeys(
+  target: ZipCryptoCrackTarget,
+  initialKeys: ZipCryptoKeys,
+): boolean {
   if (
     target.encryptedData.length < 12 ||
     !Number.isSafeInteger(target.uncompressedSize) ||
@@ -152,11 +165,17 @@ export function verifyZipCryptoCandidate(target: ZipCryptoCrackTarget, password:
   const payload = encryptedPayload(target);
   if (payload.length > ZIPCRYPTO_VERIFY_MAX_ENCRYPTED_PAYLOAD_BYTES) return false;
 
-  const decryptor = createDecryptor(password);
+  const decryptor: ZipCryptoDecryptor = {
+    keys: [initialKeys[0] >>> 0, initialKeys[1] >>> 0, initialKeys[2] >>> 0],
+  };
   const header = decryptChunk(decryptor, target.encryptedData.slice(0, 12));
   if (header[11] !== target.checkByte) return false;
 
   if (target.compressionMethod === 0) return verifyStoredPayload(decryptor, payload, target);
   if (target.compressionMethod === 8) return verifyDeflatePayload(decryptor, payload, target);
   return false;
+}
+
+export function verifyZipCryptoCandidate(target: ZipCryptoCrackTarget, password: string): boolean {
+  return verifyZipCryptoWithKeys(target, createZipCryptoKeys(new TextEncoder().encode(password)));
 }

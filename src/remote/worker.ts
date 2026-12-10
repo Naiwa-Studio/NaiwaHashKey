@@ -30,7 +30,7 @@ export type { HashcatDetection };
 
 const execFileAsync = promisify(execFile);
 
-const WORKER_VERSION = "0.3.0";
+const WORKER_VERSION = "0.4.0";
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
 const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -97,6 +97,14 @@ interface StartJobRequest {
   workloadProfile?: HashcatWorkloadProfile;
   /** Optional hard cap on the number of candidates hashcat will try (`--limit`). */
   limit?: number;
+  /** Optional skip offset (`--skip`) when resuming. */
+  skip?: number;
+  /** Optional persistent Hashcat session ID for `--session` / `--restore`. */
+  sessionId?: string;
+  /** When true, attempt to restore an existing persisted session checkpoint. */
+  restoreSession?: boolean;
+  /** GPU temperature abort limit in °C (0 = --hwmon-disable). */
+  hwmonTempAbort?: number;
 }
 
 interface TrackedJob {
@@ -390,6 +398,28 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
           }
           limit = body.limit;
         }
+        let skip: number | undefined;
+        if (body.skip !== undefined) {
+          if (typeof body.skip !== "number" || !Number.isInteger(body.skip) || body.skip < 0) {
+            sendJson(req, res, 400, { error: "skip 必须为非负整数。" });
+            return;
+          }
+          skip = body.skip > 0 ? body.skip : undefined;
+        }
+        const sessionId =
+          typeof body.sessionId === "string" && VALID_JOB_ID.test(body.sessionId.trim())
+            ? body.sessionId.trim()
+            : undefined;
+        const restoreSession = body.restoreSession === true;
+        const hwmonTempAbort =
+          body.hwmonTempAbort === 0
+            ? 0
+            : typeof body.hwmonTempAbort === "number" &&
+                Number.isInteger(body.hwmonTempAbort) &&
+                body.hwmonTempAbort >= 60 &&
+                body.hwmonTempAbort <= 110
+              ? body.hwmonTempAbort
+              : undefined;
 
         let clientDisconnected = false;
         res.once("close", () => {
@@ -431,6 +461,10 @@ export async function createRemoteWorkerServer(options: RemoteWorkerServerOption
             gpuAvailable: detection.gpuAvailable,
             detectedDevices: detection.devices,
             limit,
+            skip,
+            sessionId,
+            restoreSession,
+            hwmonTempAbort,
             onProgress: (progress) => {
               job.progress = progress;
               for (const client of job.listeners) {

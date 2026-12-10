@@ -1,3 +1,6 @@
+mod ssh_tunnel;
+mod zip_kpa;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -5,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child as StdChild, Command as StdCommand, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -125,6 +128,7 @@ struct ActiveJob {
     child: Option<ProcessHandle>,
     temp_dir: PathBuf,
     cancelled: bool,
+    keep_dir_on_cancel: bool,
 }
 
 impl Drop for ActiveJob {
@@ -132,7 +136,9 @@ impl Drop for ActiveJob {
         if let Some(child) = self.child.take() {
             child.kill();
         }
-        let _ = fs::remove_dir_all(&self.temp_dir);
+        if !(self.cancelled && self.keep_dir_on_cancel) {
+            let _ = fs::remove_dir_all(&self.temp_dir);
+        }
     }
 }
 
@@ -641,8 +647,8 @@ fn hashcat_rule_lines(config: &RulesConfig) -> Result<Vec<String>, String> {
 }
 
 fn brute_mask(config: &BruteConfig) -> Result<(Option<String>, String), String> {
-    if config.min_length < 1 || config.max_length > 8 || config.min_length > config.max_length {
-        return Err("暴力枚举长度需满足 1 ≤ 最小长度 ≤ 最大长度 ≤ 8。".into());
+    if config.min_length < 1 || config.max_length > 16 || config.min_length > config.max_length {
+        return Err("暴力枚举长度需满足 1 ≤ 最小长度 ≤ 最大长度 ≤ 16。".into());
     }
     let standard = [
         (config.digits, "?d", "0123456789"),
@@ -721,7 +727,11 @@ fn take_active(state: &Arc<Mutex<Option<ActiveJob>>>, job_id: &str) -> Option<Ac
 fn cancel_job_impl(app: &AppHandle, state: &Arc<Mutex<Option<ActiveJob>>>, job_id: &str) -> bool {
     if let Some(mut job) = take_active(state, job_id) {
         job.cancelled = true;
-        if let Some(child) = job.child.take() {
+        if let Some(mut child) = job.child.take() {
+            if job.keep_dir_on_cancel {
+                let _ = child.write_stdin(b"q");
+                std::thread::sleep(Duration::from_millis(250));
+            }
             child.kill();
         }
         emit_complete(app, job_id, "cancelled", None, 0, 0, 0, None);
@@ -973,6 +983,181 @@ async fn detect_hashcat_engine(app: AppHandle) -> Result<EngineInfo, String> {
     Ok(detect_engine_details(&app).await)
 }
 
+fn format_hashcat_stderr(lines: &[String], fallback: String) -> String {
+    let meaningful: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !line.contains("nvmlDeviceGetFanSpeed(): Not Supported"))
+        .collect();
+    let joined = meaningful.join("；");
+    if joined.contains("Temperature limit on GPU") {
+        "显卡温度达到保护阈值，已自动停止并保存当前进度。请在「设置 → 算力加速」中调低性能档位（如改为省电/均衡）或调高温度保护上限后再点「继续上次进度」。".to_string()
+    } else if joined.is_empty() {
+        fallback
+    } else {
+        joined
+    }
+}
+
+#[tauri::command]
+fn extract_archive_with_password(archive_path: String, password: String) -> Result<String, String> {
+    let src = PathBuf::from(archive_path.trim());
+    if !src.is_file() {
+        return Err("找不到原始压缩包文件路径。".into());
+    }
+    let parent = src
+        .parent()
+        .ok_or_else(|| "无法定位压缩包所在目录。".to_string())?;
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("archive");
+
+    let mut out_dir = parent.join(format!("{stem}_已解压"));
+    let mut suffix = 2u32;
+    while out_dir.exists() && suffix < 1000 {
+        out_dir = parent.join(format!("{stem}_已解压_{suffix}"));
+        suffix += 1;
+    }
+    fs::create_dir_all(&out_dir).map_err(|e| format!("无法创建解压输出目录：{e}"))?;
+
+    let mut extracted = false;
+    let mut last_err = String::new();
+
+    // 1. Try 7z / 7zz / 7za (supports ZIP, 7z, RAR5)
+    let mut seven_zip_candidates: Vec<PathBuf> = vec![
+        PathBuf::from("7z"),
+        PathBuf::from("7zz"),
+        PathBuf::from("7za"),
+    ];
+    #[cfg(target_os = "windows")]
+    {
+        seven_zip_candidates.push(PathBuf::from(r"C:\Program Files\7-Zip\7z.exe"));
+        seven_zip_candidates.push(PathBuf::from(r"C:\Program Files (x86)\7-Zip\7z.exe"));
+    }
+
+    for bin in seven_zip_candidates {
+        let mut cmd = StdCommand::new(&bin);
+        cmd.arg("x")
+            .arg("-y")
+            .arg(format!("-p{password}"))
+            .arg(format!("-o{}", out_dir.to_string_lossy()))
+            .arg(&src)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        match cmd.output() {
+            Ok(output) if output.status.success() => {
+                extracted = true;
+                break;
+            }
+            Ok(output) => {
+                let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                if !err_txt.is_empty() {
+                    last_err = err_txt;
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+
+    // 2. Fallback to unzip on Unix for .zip files
+    #[cfg(unix)]
+    if !extracted
+        && src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false)
+    {
+        if let Ok(output) = StdCommand::new("unzip")
+            .args(["-o", "-P", &password])
+            .arg(&src)
+            .arg("-d")
+            .arg(&out_dir)
+            .output()
+        {
+            if output.status.success() {
+                extracted = true;
+            } else {
+                let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                if !err_txt.is_empty() {
+                    last_err = err_txt;
+                }
+            }
+        }
+    }
+
+    if !extracted {
+        let _ = fs::remove_dir_all(&out_dir);
+        return Err(if last_err.is_empty() {
+            "本机未检测到 7-Zip 解压程序；请点击「复制密码」后用系统解压软件打开。".into()
+        } else {
+            format!("自动解压失败：{last_err}")
+        });
+    }
+
+    // Open the extracted directory in the OS file manager
+    #[cfg(target_os = "windows")]
+    {
+        let _ = StdCommand::new("explorer").arg(&out_dir).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = StdCommand::new("open").arg(&out_dir).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = StdCommand::new("xdg-open").arg(&out_dir).spawn();
+    }
+
+    Ok(out_dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接。".into());
+    }
+    if trimmed.contains('\n') || trimmed.contains('\r') || trimmed.contains('\0') {
+        return Err("链接格式无效。".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        StdCommand::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器：{e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        StdCommand::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器：{e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        StdCommand::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器：{e}"))?;
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 async fn start_hashcat_job(
     app: AppHandle,
@@ -983,6 +1168,10 @@ async fn start_hashcat_job(
     attack: AttackSpec,
     device_mode: Option<String>,
     workload_profile: Option<u8>,
+    hwmon_temp_abort: Option<u8>,
+    skip: Option<u64>,
+    session_id: Option<String>,
+    restore_session: Option<bool>,
 ) -> Result<String, String> {
     if !valid_job_id(&job_id) {
         return Err("Hashcat jobId 无效。".into());
@@ -1019,86 +1208,149 @@ async fn start_hashcat_job(
         }
     }
 
-    let temp_dir = create_temp_dir(&job_id)?;
+    let valid_session_id = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| valid_job_id(s))
+        .map(str::to_string);
+    let keep_dir_on_cancel = valid_session_id.is_some();
+
+    let temp_dir = if let Some(ref sid) = valid_session_id {
+        let dir = std::env::temp_dir()
+            .join("naiwahashkey-sessions")
+            .join(sid);
+        fs::create_dir_all(&dir).map_err(|e| format!("无法创建断点会话目录：{e}"))?;
+        dir
+    } else {
+        create_temp_dir(&job_id)?
+    };
     let mut temp_guard = TempDirGuard {
         path: temp_dir.clone(),
-        disarmed: false,
+        disarmed: keep_dir_on_cancel,
     };
     let hash_file = temp_dir.join("target.hash");
     let wordlist_file = temp_dir.join("candidates.txt");
     let rule_file = temp_dir.join("naiwahashkey.rule");
     let out_file = temp_dir.join("recovered.txt");
-    write_private_bytes(&hash_file, format!("{}\n", hash_string.trim()).as_bytes())?;
+    let restore_file = valid_session_id
+        .as_ref()
+        .map(|sid| temp_dir.join(format!("{sid}.restore")));
+    let can_restore = restore_session.unwrap_or(false)
+        && restore_file.as_ref().map(|p| p.is_file()).unwrap_or(false);
 
-    let mut args: Vec<String> = vec![
-        "-m".into(),
-        hashcat_mode.to_string(),
-        "--status".into(),
-        "--status-json".into(),
-        "--quiet".into(),
-        "--potfile-disable".into(),
-        "--outfile".into(),
-        out_file.to_string_lossy().to_string(),
-        "--outfile-format".into(),
-        "2".into(),
-    ];
-    args.extend(device_args);
+    let mut args: Vec<String>;
+    if can_restore {
+        let sid = valid_session_id.as_ref().unwrap();
+        let rf = restore_file.as_ref().unwrap();
+        args = vec![
+            "--session".into(),
+            sid.clone(),
+            "--restore".into(),
+            "--restore-file-path".into(),
+            rf.to_string_lossy().to_string(),
+            "--status".into(),
+            "--status-json".into(),
+            "--quiet".into(),
+        ];
+    } else {
+        if valid_session_id.is_some() {
+            for f in [&hash_file, &wordlist_file, &rule_file, &out_file] {
+                let _ = fs::remove_file(f);
+            }
+            if let Some(ref rf) = restore_file {
+                let _ = fs::remove_file(rf);
+            }
+        }
+        write_private_bytes(&hash_file, format!("{}\n", hash_string.trim()).as_bytes())?;
 
-    match &attack {
-        AttackSpec::Dictionary { candidates } => {
-            write_candidate_lines(&wordlist_file, candidates.clone())?;
+        args = vec![
+            "-m".into(),
+            hashcat_mode.to_string(),
+            "--status".into(),
+            "--status-json".into(),
+            "--quiet".into(),
+            "--potfile-disable".into(),
+            "--outfile".into(),
+            out_file.to_string_lossy().to_string(),
+            "--outfile-format".into(),
+            "2".into(),
+        ];
+        if let (Some(ref sid), Some(ref rf)) = (&valid_session_id, &restore_file) {
             args.extend([
-                "-a".into(),
-                "0".into(),
-                hash_file.to_string_lossy().to_string(),
-                wordlist_file.to_string_lossy().to_string(),
+                "--session".into(),
+                sid.clone(),
+                "--restore-file-path".into(),
+                rf.to_string_lossy().to_string(),
             ]);
         }
-        AttackSpec::Mask { config } => {
-            if config.mask.is_empty() || config.mask.chars().count() > 64 {
-                return Err("掩码为空或超过 64 字符上限。".into());
-            }
-            args.extend(["-a".into(), "3".into()]);
-            if !config.custom1.is_empty() {
-                args.extend(["-1".into(), config.custom1.clone()]);
-            }
-            if !config.custom2.is_empty() {
-                args.extend(["-2".into(), config.custom2.clone()]);
-            }
-            if !config.custom3.is_empty() {
-                args.extend(["-3".into(), config.custom3.clone()]);
-            }
-            if !config.custom4.is_empty() {
-                args.extend(["-4".into(), config.custom4.clone()]);
-            }
-            args.extend([hash_file.to_string_lossy().to_string(), config.mask.clone()]);
+        if let Some(skip_val) = skip.filter(|&v| v > 0) {
+            args.extend(["--skip".into(), skip_val.to_string()]);
         }
-        AttackSpec::Bruteforce { config } => {
-            let (custom, mask) = brute_mask(config)?;
-            args.extend([
-                "-a".into(),
-                "3".into(),
-                "--increment".into(),
-                format!("--increment-min={}", config.min_length),
-                format!("--increment-max={}", config.max_length),
-            ]);
-            if let Some(charset) = custom {
-                args.extend(["-1".into(), charset]);
+        match hwmon_temp_abort {
+            Some(0) => args.push("--hwmon-disable".into()),
+            Some(temp) if (60..=110).contains(&temp) => {
+                args.push(format!("--hwmon-temp-abort={temp}"));
             }
-            args.extend([hash_file.to_string_lossy().to_string(), mask]);
+            _ => args.push("--hwmon-temp-abort=95".into()),
         }
-        AttackSpec::Rules { base_words, config } => {
-            write_candidate_lines(&wordlist_file, base_words.clone())?;
-            let rules = hashcat_rule_lines(config)?;
-            write_private_bytes(&rule_file, format!("{}\n", rules.join("\n")).as_bytes())?;
-            args.extend([
-                "-a".into(),
-                "0".into(),
-                "-r".into(),
-                rule_file.to_string_lossy().to_string(),
-                hash_file.to_string_lossy().to_string(),
-                wordlist_file.to_string_lossy().to_string(),
-            ]);
+        args.extend(device_args);
+
+        match &attack {
+            AttackSpec::Dictionary { candidates } => {
+                write_candidate_lines(&wordlist_file, candidates.clone())?;
+                args.extend([
+                    "-a".into(),
+                    "0".into(),
+                    hash_file.to_string_lossy().to_string(),
+                    wordlist_file.to_string_lossy().to_string(),
+                ]);
+            }
+            AttackSpec::Mask { config } => {
+                if config.mask.is_empty() || config.mask.chars().count() > 64 {
+                    return Err("掩码为空或超过 64 字符上限。".into());
+                }
+                args.extend(["-a".into(), "3".into()]);
+                if !config.custom1.is_empty() {
+                    args.extend(["-1".into(), config.custom1.clone()]);
+                }
+                if !config.custom2.is_empty() {
+                    args.extend(["-2".into(), config.custom2.clone()]);
+                }
+                if !config.custom3.is_empty() {
+                    args.extend(["-3".into(), config.custom3.clone()]);
+                }
+                if !config.custom4.is_empty() {
+                    args.extend(["-4".into(), config.custom4.clone()]);
+                }
+                args.extend([hash_file.to_string_lossy().to_string(), config.mask.clone()]);
+            }
+            AttackSpec::Bruteforce { config } => {
+                let (custom, mask) = brute_mask(config)?;
+                args.extend([
+                    "-a".into(),
+                    "3".into(),
+                    "--increment".into(),
+                    format!("--increment-min={}", config.min_length),
+                    format!("--increment-max={}", config.max_length),
+                ]);
+                if let Some(charset) = custom {
+                    args.extend(["-1".into(), charset]);
+                }
+                args.extend([hash_file.to_string_lossy().to_string(), mask]);
+            }
+            AttackSpec::Rules { base_words, config } => {
+                write_candidate_lines(&wordlist_file, base_words.clone())?;
+                let rules = hashcat_rule_lines(config)?;
+                write_private_bytes(&rule_file, format!("{}\n", rules.join("\n")).as_bytes())?;
+                args.extend([
+                    "-a".into(),
+                    "0".into(),
+                    "-r".into(),
+                    rule_file.to_string_lossy().to_string(),
+                    hash_file.to_string_lossy().to_string(),
+                    wordlist_file.to_string_lossy().to_string(),
+                ]);
+            }
         }
     }
 
@@ -1127,6 +1379,7 @@ async fn start_hashcat_job(
             child: Some(ProcessHandle::Sidecar(child)),
             temp_dir: temp_dir.clone(),
             cancelled: false,
+            keep_dir_on_cancel,
         };
         temp_guard.disarm();
         *shared.lock().map_err(|_| "任务状态锁失败")? = Some(active);
@@ -1208,9 +1461,12 @@ async fn start_hashcat_job(
                                 .filter(|line| !line.is_empty() || text.contains('\n'))
                                 .map(str::to_string)
                         });
-                        let _ = take_active(&monitor_state, &monitor_job);
+                        let mut taken = take_active(&monitor_state, &monitor_job);
                         let elapsed = started.elapsed().as_millis() as u64;
                         if cancelled {
+                            if let Some(ref mut job) = taken {
+                                job.cancelled = true;
+                            }
                             emit_complete(
                                 &monitor_app,
                                 &monitor_job,
@@ -1244,21 +1500,18 @@ async fn start_hashcat_job(
                                 None,
                             );
                         } else {
-                            let detail = wait_error
-                                .clone()
-                                .or_else(|| {
-                                    if stderr_lines.is_empty() {
-                                        None
-                                    } else {
-                                        Some(stderr_lines.join("；"))
-                                    }
-                                })
-                                .unwrap_or_else(|| {
-                                    format!(
-                                        "hashcat 异常退出（code={:?}, signal={:?}）。",
-                                        payload.code, payload.signal
-                                    )
-                                });
+                            if last_progress.0 > 0 {
+                                if let Some(ref mut job) = taken {
+                                    job.cancelled = true;
+                                }
+                            }
+                            let fallback = wait_error.clone().unwrap_or_else(|| {
+                                format!(
+                                    "hashcat 异常退出（code={:?}, signal={:?}）。",
+                                    payload.code, payload.signal
+                                )
+                            });
+                            let detail = format_hashcat_stderr(&stderr_lines, fallback);
                             emit_complete(
                                 &monitor_app,
                                 &monitor_job,
@@ -1297,6 +1550,7 @@ async fn start_hashcat_job(
             child: Some(ProcessHandle::System { child, stdin }),
             temp_dir: temp_dir.clone(),
             cancelled: false,
+            keep_dir_on_cancel,
         };
         temp_guard.disarm();
         *shared.lock().map_err(|_| "任务状态锁失败")? = Some(active);
@@ -1419,22 +1673,29 @@ async fn start_hashcat_job(
                     .filter(|line| !line.is_empty() || text.contains('\n'))
                     .map(str::to_string)
             });
-            let _ = take_active(&monitor_state, &monitor_job);
+            let mut taken = take_active(&monitor_state, &monitor_job);
             let elapsed = started.elapsed().as_millis() as u64;
             let (tried, total) = last_progress.lock().map(|p| *p).unwrap_or((0, 0));
             if cancelled {
+                if let Some(ref mut job) = taken {
+                    job.cancelled = true;
+                }
                 emit_complete(&monitor_app, &monitor_job, "cancelled", None, tried, total, elapsed, None);
             } else if let Some(found) = password {
                 emit_complete(&monitor_app, &monitor_job, "found", Some(found), tried.max(1), total, elapsed, None);
             } else if exit_code == Some(0) || exit_code == Some(1) {
                 emit_complete(&monitor_app, &monitor_job, "exhausted", None, tried, total, elapsed, None);
             } else {
+                if tried > 0 {
+                    if let Some(ref mut job) = taken {
+                        job.cancelled = true;
+                    }
+                }
                 let err_lines = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
-                let detail = if err_lines.is_empty() {
-                    format!("hashcat 异常退出（code={:?}）。", exit_code)
-                } else {
-                    err_lines.join("；")
-                };
+                let detail = format_hashcat_stderr(
+                    &err_lines,
+                    format!("hashcat 异常退出（code={:?}）。", exit_code),
+                );
                 emit_complete(&monitor_app, &monitor_job, "error", None, tried, total, elapsed, Some(detail));
             }
         });
@@ -1488,23 +1749,193 @@ fn cancel_hashcat_job(
     Err("未找到运行中的 Hashcat 任务。".into())
 }
 
+#[tauri::command]
+async fn connect_remote_ssh(
+    state: State<'_, ssh_tunnel::SshTunnelState>,
+    request: ssh_tunnel::SshConnectRequest,
+) -> Result<ssh_tunnel::SshTunnelInfo, String> {
+    ssh_tunnel::connect_ssh_tunnel(state.inner(), request).await
+}
+
+#[tauri::command]
+fn disconnect_remote_ssh(state: State<'_, ssh_tunnel::SshTunnelState>) {
+    state.inner().disconnect();
+}
+
+#[tauri::command]
+fn get_remote_ssh_status(
+    state: State<'_, ssh_tunnel::SshTunnelState>,
+) -> Option<ssh_tunnel::SshTunnelInfo> {
+    state.inner().current_info()
+}
+
+#[derive(Clone, Default)]
+struct ZipKpaState {
+    active: Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipKpaRequest {
+    ciphertext: Vec<u8>,
+    plaintext: Vec<u8>,
+    offset: usize,
+    check_byte: u8,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipKpaProgressPayload {
+    job_id: String,
+    phase: String,
+    done: usize,
+    total: usize,
+    z_candidates_remaining: usize,
+    speed: f64,
+    elapsed_ms: u64,
+    eta_seconds: Option<f64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipKpaCompletePayload {
+    job_id: String,
+    status: String,
+    candidates: Vec<[u32; 3]>,
+    z_candidates_checked: usize,
+    z_candidates_total: usize,
+    elapsed_ms: u64,
+    error_message: Option<String>,
+}
+
+#[tauri::command]
+fn start_zip_kpa_job(
+    app: AppHandle,
+    state: State<'_, ZipKpaState>,
+    request: ZipKpaRequest,
+) -> Result<String, String> {
+    if request.plaintext.len() < 12 {
+        return Err("已知明文至少需要 12 字节。".into());
+    }
+    if request.ciphertext.len() > 8 * 1024 * 1024 {
+        return Err("传入的加密流片段超过 8 MB 安全上限。".into());
+    }
+
+    let job_id = format!(
+        "kpa-{}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = state.inner().active.lock().map_err(|_| "明文攻击状态锁失败")?;
+        if let Some((_, prev_cancel)) = guard.take() {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        *guard = Some((job_id.clone(), Arc::clone(&cancel)));
+    }
+
+    let thread_job_id = job_id.clone();
+    let thread_state = state.inner().active.clone();
+    let thread_app = app.clone();
+    std::thread::spawn(move || {
+        let progress_app = thread_app.clone();
+        let progress_job = thread_job_id.clone();
+        let outcome = zip_kpa::run_zip_kpa_search(
+            request.ciphertext,
+            request.plaintext,
+            request.offset,
+            request.check_byte,
+            cancel,
+            move |p| {
+                let _ = progress_app.emit(
+                    "zip-kpa-progress",
+                    ZipKpaProgressPayload {
+                        job_id: progress_job.clone(),
+                        phase: p.phase.to_string(),
+                        done: p.done,
+                        total: p.total,
+                        z_candidates_remaining: p.z_candidates_remaining,
+                        speed: p.speed,
+                        elapsed_ms: p.elapsed_ms,
+                        eta_seconds: p.eta_seconds,
+                    },
+                );
+            },
+        );
+        if let Ok(mut guard) = thread_state.lock() {
+            if guard.as_ref().is_some_and(|(id, _)| id == &thread_job_id) {
+                *guard = None;
+            }
+        }
+        let _ = thread_app.emit(
+            "zip-kpa-complete",
+            ZipKpaCompletePayload {
+                job_id: thread_job_id,
+                status: outcome.status.to_string(),
+                candidates: outcome.candidates,
+                z_candidates_checked: outcome.z_candidates_checked,
+                z_candidates_total: outcome.z_candidates_total,
+                elapsed_ms: outcome.elapsed_ms,
+                error_message: outcome.error_message,
+            },
+        );
+    });
+
+    Ok(job_id)
+}
+
+#[tauri::command]
+fn cancel_zip_kpa_job(state: State<'_, ZipKpaState>, job_id: String) -> Result<(), String> {
+    let mut guard = state.inner().active.lock().map_err(|_| "明文攻击状态锁失败")?;
+    if let Some((active_id, cancel)) = guard.as_ref() {
+        if active_id == &job_id {
+            cancel.store(true, Ordering::Relaxed);
+            *guard = None;
+        }
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(JobState::default())
+        .manage(ZipKpaState::default())
+        .manage(ssh_tunnel::SshTunnelState::default())
         .invoke_handler(tauri::generate_handler![
             detect_hashcat_engine,
             start_hashcat_job,
             pause_hashcat_job,
             resume_hashcat_job,
-            cancel_hashcat_job
+            cancel_hashcat_job,
+            connect_remote_ssh,
+            disconnect_remote_ssh,
+            get_remote_ssh_status,
+            open_external_url,
+            extract_archive_with_password,
+            start_zip_kpa_job,
+            cancel_zip_kpa_job
         ])
         .build(tauri::generate_context!())
         .expect("error while building NaiwaHashKey");
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(kpa_state) = app_handle.try_state::<ZipKpaState>() {
+                if let Ok(mut guard) = kpa_state.inner().active.lock() {
+                    if let Some((_, cancel)) = guard.take() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            if let Some(ssh_state) = app_handle.try_state::<ssh_tunnel::SshTunnelState>() {
+                ssh_state.inner().disconnect();
+            }
             if let Some(state) = app_handle.try_state::<JobState>() {
                 if let Ok(mut guard) = state.inner().active.lock() {
                     if let Some(mut job) = guard.take() {

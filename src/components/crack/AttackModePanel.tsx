@@ -1,29 +1,45 @@
 import { useRef } from "react";
 import type { ComponentType, KeyboardEvent, ReactNode } from "react";
 import type {
-  AttackMode,
   BruteForceConfig,
   MaskAttackConfig,
   RulesAttackConfig,
+  SmartCluesConfig,
+  UiAttackTab,
 } from "../../core/types.ts";
+import type { SmartCluesResult } from "../../core/smartClues.ts";
+import type { VisualFormatBlock } from "../../core/crack/autoPipeline.ts";
 import { formatBigCount } from "../format.ts";
-import { IconBook, IconGrid, IconWand, IconZap } from "../icons/Icons.tsx";
+import { IconBook, IconGrid, IconKey, IconWand, IconZap } from "../icons/Icons.tsx";
+import { BlockBuilder } from "./AttackModes/BlockBuilder.tsx";
 import { MaskAttack } from "./AttackModes/MaskAttack.tsx";
 import { BruteForceAttack } from "./AttackModes/BruteForceAttack.tsx";
 import { RulesAttack } from "./AttackModes/RulesAttack.tsx";
+import { SmartCluesPanel } from "./AttackModes/SmartCluesPanel.tsx";
 
 interface AttackModePanelProps {
-  mode: AttackMode;
-  onModeChange: (mode: AttackMode) => void;
+  uiTab: UiAttackTab;
+  onTabChange: (tab: UiAttackTab) => void;
   disabled?: boolean;
   /** Dictionary tab content (WordlistSourceTabs body) */
   dictionaryPanel: ReactNode;
   dictionaryCount: number;
+  /** Toggle for automatic dictionary rule mutations inside Dictionary tab */
+  dictionaryRulesEnabled: boolean;
+  onDictionaryRulesEnabledChange: (enabled: boolean) => void;
+  smartCluesConfig: SmartCluesConfig;
+  smartCluesResult: SmartCluesResult;
+  onSmartCluesChange: (next: SmartCluesConfig) => void;
   maskConfig: MaskAttackConfig;
   maskKeyspace: bigint;
   maskError: string | null;
   maskPreview: string[];
   onMaskConfigChange: (config: MaskAttackConfig) => void;
+  /** Optional visual block builder for human-friendly format construction in Pro Mode */
+  visualBlocks?: VisualFormatBlock[];
+  onVisualBlocksChange?: (blocks: VisualFormatBlock[]) => void;
+  useRawMaskSyntax?: boolean;
+  onUseRawMaskSyntaxChange?: (raw: boolean) => void;
   bruteConfig: BruteForceConfig;
   bruteCharsetSize: number;
   bruteKeyspace: bigint;
@@ -34,31 +50,43 @@ interface AttackModePanelProps {
   rulesPreviewRows: Array<{ base: string; samples: string[] }>;
   onRulesConfigChange: (config: RulesAttackConfig) => void;
   activeKeyspaceLabel: string;
+  /** Optional Special Acceleration panel (7z Precomputed Key Table + ZipCrypto Known-Plaintext Attack) */
+  specialPanel?: ReactNode;
 }
 
 const MODE_TABS: Array<{
-  key: AttackMode;
+  key: UiAttackTab;
   Icon: ComponentType<{ size?: number }>;
   title: string;
   desc: string;
 }> = [
-  { key: "dictionary", Icon: IconBook, title: "字典攻击", desc: "词表与线索" },
-  { key: "mask", Icon: IconGrid, title: "掩码攻击", desc: "?d/?l/?u/?s 模板" },
-  { key: "bruteforce", Icon: IconZap, title: "暴力枚举", desc: "字符集 + 长度" },
-  { key: "rules", Icon: IconWand, title: "规则攻击", desc: "词表变形组合" },
+  { key: "bruteforce", Icon: IconZap, title: "暴力破解", desc: "按字符与长度逐位试" },
+  { key: "dictionary", Icon: IconBook, title: "字典破解", desc: "常用密码库 / 词表" },
+  { key: "smart", Icon: IconWand, title: "智能联想", desc: "记得片段、生日、拼音" },
+  { key: "mask", Icon: IconGrid, title: "按格式猜测", desc: "记得固定结构规律" },
+  { key: "special", Icon: IconKey, title: "特殊加速", desc: "7z 预计算表 / ZIP 明文" },
 ];
 
 export function AttackModePanel({
-  mode,
-  onModeChange,
+  uiTab,
+  onTabChange,
   disabled,
   dictionaryPanel,
   dictionaryCount,
+  dictionaryRulesEnabled,
+  onDictionaryRulesEnabledChange,
+  smartCluesConfig,
+  smartCluesResult,
+  onSmartCluesChange,
   maskConfig,
   maskKeyspace,
   maskError,
   maskPreview,
   onMaskConfigChange,
+  visualBlocks,
+  onVisualBlocksChange,
+  useRawMaskSyntax = false,
+  onUseRawMaskSyntaxChange,
   bruteConfig,
   bruteCharsetSize,
   bruteKeyspace,
@@ -69,8 +97,9 @@ export function AttackModePanel({
   rulesPreviewRows,
   onRulesConfigChange,
   activeKeyspaceLabel,
+  specialPanel,
 }: AttackModePanelProps) {
-  const tabRefs = useRef<Partial<Record<AttackMode, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<UiAttackTab, HTMLButtonElement | null>>>({});
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) {
     if (disabled) return;
@@ -82,7 +111,7 @@ export function AttackModePanel({
     if (nextIndex >= 0) {
       event.preventDefault();
       const nextKey = MODE_TABS[nextIndex].key;
-      onModeChange(nextKey);
+      onTabChange(nextKey);
       tabRefs.current[nextKey]?.focus();
     }
   }
@@ -90,16 +119,15 @@ export function AttackModePanel({
   return (
     <section className="card" aria-labelledby="attack-mode-title">
       <div className="section-header">
-        <div className="section-step">
-          <span className="step-dot">3</span>
-          <h3 id="attack-mode-title" style={{ marginBottom: 0 }}>
-            攻击模式与候选配置
-          </h3>
-        </div>
-        <span className="pill tone-brand mono">候选空间：{activeKeyspaceLabel}</span>
+        <h3 id="attack-mode-title" style={{ marginBottom: 0 }}>
+          选择找回方式
+        </h3>
+        {uiTab !== "special" && (
+          <span className="pill tone-brand mono">预计尝试：{activeKeyspaceLabel}</span>
+        )}
       </div>
 
-      <div className="mode-switcher" role="tablist" aria-label="攻击模式切换">
+      <div className="mode-switcher" role="tablist" aria-label="找回方式切换">
         {MODE_TABS.map((item, idx) => (
           <button
             key={item.key}
@@ -109,12 +137,12 @@ export function AttackModePanel({
             id={`attack-tab-${item.key}`}
             type="button"
             role="tab"
-            aria-selected={mode === item.key}
+            aria-selected={uiTab === item.key}
             aria-controls={`attack-panel-${item.key}`}
-            tabIndex={mode === item.key ? 0 : -1}
-            className={`mode-tab${mode === item.key ? " active" : ""}`}
+            tabIndex={uiTab === item.key ? 0 : -1}
+            className={`mode-tab${uiTab === item.key ? " active" : ""}`}
             disabled={disabled}
-            onClick={() => onModeChange(item.key)}
+            onClick={() => onTabChange(item.key)}
             onKeyDown={(e) => handleTabKeyDown(e, idx)}
           >
             <span className="mode-tab-title">
@@ -129,42 +157,11 @@ export function AttackModePanel({
       </div>
 
       <div
-        id="attack-panel-dictionary"
-        role="tabpanel"
-        aria-labelledby="attack-tab-dictionary"
-        hidden={mode !== "dictionary"}
-      >
-        {dictionaryPanel}
-      </div>
-
-      <div
-        id="attack-panel-mask"
-        role="tabpanel"
-        aria-labelledby="attack-tab-mask"
-        className="tab-panel"
-        hidden={mode !== "mask"}
-      >
-        <MaskAttack
-          config={maskConfig}
-          keyspace={maskKeyspace}
-          validationError={maskError}
-          preview={maskPreview}
-          disabled={disabled}
-          onChange={onMaskConfigChange}
-        />
-        <div className="source-footer">
-          <div className="candidate-total">
-            掩码候选空间共 <strong>{formatBigCount(maskKeyspace)}</strong> 条（流式零内存枚举）
-          </div>
-        </div>
-      </div>
-
-      <div
         id="attack-panel-bruteforce"
         role="tabpanel"
         aria-labelledby="attack-tab-bruteforce"
         className="tab-panel"
-        hidden={mode !== "bruteforce"}
+        hidden={uiTab !== "bruteforce"}
       >
         <BruteForceAttack
           config={bruteConfig}
@@ -174,34 +171,130 @@ export function AttackModePanel({
           disabled={disabled}
           onChange={onBruteConfigChange}
         />
-        <div className="source-footer">
-          <div className="candidate-total">
-            暴力枚举空间共 <strong>{formatBigCount(bruteKeyspace)}</strong> 条（流式零内存枚举）
-          </div>
+      </div>
+
+      <div
+        id="attack-panel-dictionary"
+        role="tabpanel"
+        aria-labelledby="attack-tab-dictionary"
+        hidden={uiTab !== "dictionary"}
+      >
+        {dictionaryPanel}
+
+        <div className="dict-rules-boost">
+          <label className="check-item" style={{ padding: "10px 12px" }}>
+            <span className="check-item-main">
+              <input
+                type="checkbox"
+                checked={dictionaryRulesEnabled}
+                disabled={disabled}
+                onChange={(e) => onDictionaryRulesEnabledChange(e.target.checked)}
+              />
+              <span className="check-item-text">
+                <strong>自动尝试常见变形（推荐）</strong>
+                <span>对词表自动加首字母大写、123、年份（2020–2026）与常见符号</span>
+              </span>
+            </span>
+            {dictionaryRulesEnabled && (
+              <span className="pill tone-brand mono">约 {formatBigCount(rulesEstimatedTotal)} 条</span>
+            )}
+          </label>
+
+          {dictionaryRulesEnabled && (
+            <details className="inline-collapse" style={{ marginTop: 8 }}>
+              <summary>自定义变形规则</summary>
+              <div style={{ paddingTop: 10 }}>
+                <RulesAttack
+                  config={rulesConfig}
+                  baseWordCount={dictionaryCount}
+                  estimatedTotal={rulesEstimatedTotal}
+                  previewRows={rulesPreviewRows}
+                  disabled={disabled}
+                  onChange={onRulesConfigChange}
+                  onJumpToDictionary={() => undefined}
+                />
+              </div>
+            </details>
+          )}
         </div>
       </div>
 
       <div
-        id="attack-panel-rules"
+        id="attack-panel-smart"
         role="tabpanel"
-        aria-labelledby="attack-tab-rules"
+        aria-labelledby="attack-tab-smart"
         className="tab-panel"
-        hidden={mode !== "rules"}
+        hidden={uiTab !== "smart"}
       >
-        <RulesAttack
-          config={rulesConfig}
-          baseWordCount={dictionaryCount}
-          estimatedTotal={rulesEstimatedTotal}
-          previewRows={rulesPreviewRows}
+        <SmartCluesPanel
+          config={smartCluesConfig}
+          result={smartCluesResult}
           disabled={disabled}
-          onChange={onRulesConfigChange}
-          onJumpToDictionary={() => onModeChange("dictionary")}
+          onChange={onSmartCluesChange}
         />
-        <div className="source-footer">
-          <div className="candidate-total">
-            规则展开预计上限 <strong>{formatBigCount(rulesEstimatedTotal)}</strong> 条（逐词流式去重）
+      </div>
+
+      <div
+        id="attack-panel-mask"
+        role="tabpanel"
+        aria-labelledby="attack-tab-mask"
+        className="tab-panel"
+        hidden={uiTab !== "mask"}
+      >
+        {visualBlocks && onVisualBlocksChange && !useRawMaskSyntax ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <BlockBuilder
+              blocks={visualBlocks}
+              disabled={disabled}
+              onChange={onVisualBlocksChange}
+            />
+            {onUseRawMaskSyntaxChange && (
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={disabled}
+                  onClick={() => onUseRawMaskSyntaxChange(true)}
+                >
+                  切换到手动掩码语法（?d/?l/?1）→
+                </button>
+              </div>
+            )}
           </div>
-        </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {visualBlocks && onUseRawMaskSyntaxChange && (
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={disabled}
+                  onClick={() => onUseRawMaskSyntaxChange(false)}
+                >
+                  ← 切回可视化积木拼接（推荐）
+                </button>
+              </div>
+            )}
+            <MaskAttack
+              config={maskConfig}
+              keyspace={maskKeyspace}
+              validationError={maskError}
+              preview={maskPreview}
+              disabled={disabled}
+              onChange={onMaskConfigChange}
+            />
+          </div>
+        )}
+      </div>
+
+      <div
+        id="attack-panel-special"
+        role="tabpanel"
+        aria-labelledby="attack-tab-special"
+        className="tab-panel"
+        hidden={uiTab !== "special"}
+      >
+        {specialPanel}
       </div>
     </section>
   );

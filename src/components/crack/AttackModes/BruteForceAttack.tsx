@@ -1,4 +1,5 @@
 import type { BruteForceConfig } from "../../../core/types.ts";
+import { MAX_BRUTE_LENGTH } from "../../../core/crack/generators.ts";
 import { formatBigCount } from "../../format.ts";
 
 interface BruteForceAttackProps {
@@ -15,10 +16,18 @@ const CHARSET_ITEMS: Array<{
   title: string;
   sample: string;
 }> = [
-  { key: "digits", title: "数字 (10)", sample: "0123456789" },
-  { key: "lower", title: "小写字母 (26)", sample: "a-z" },
-  { key: "upper", title: "大写字母 (26)", sample: "A-Z" },
-  { key: "symbols", title: "常用符号 (33)", sample: "!@#$%^&*..." },
+  { key: "digits", title: "纯数字", sample: "0–9" },
+  { key: "lower", title: "小写字母", sample: "a–z" },
+  { key: "upper", title: "大写字母", sample: "A–Z" },
+  { key: "symbols", title: "常见符号", sample: "!@#$%..." },
+];
+
+const QUICK_PRESETS: Array<{ label: string; patch: Partial<BruteForceConfig> }> = [
+  { label: "4 位数字", patch: { digits: true, lower: false, upper: false, symbols: false, customChars: "", minLength: 4, maxLength: 4 } },
+  { label: "6 位数字", patch: { digits: true, lower: false, upper: false, symbols: false, customChars: "", minLength: 6, maxLength: 6 } },
+  { label: "1–6 位数字+小写", patch: { digits: true, lower: true, upper: false, symbols: false, customChars: "", minLength: 1, maxLength: 6 } },
+  { label: "6–8 位数字+小写", patch: { digits: true, lower: true, upper: false, symbols: false, customChars: "", minLength: 6, maxLength: 8 } },
+  { label: "8–12 位纯数字", patch: { digits: true, lower: false, upper: false, symbols: false, customChars: "", minLength: 8, maxLength: 12 } },
 ];
 
 export function BruteForceAttack({
@@ -30,7 +39,8 @@ export function BruteForceAttack({
   onChange,
 }: BruteForceAttackProps) {
   function setMinLength(val: number) {
-    const clamped = Math.max(1, Math.min(8, val));
+    if (!Number.isFinite(val)) return;
+    const clamped = Math.max(1, Math.min(MAX_BRUTE_LENGTH, Math.floor(val)));
     onChange({
       ...config,
       minLength: clamped,
@@ -39,7 +49,8 @@ export function BruteForceAttack({
   }
 
   function setMaxLength(val: number) {
-    const clamped = Math.max(1, Math.min(8, val));
+    if (!Number.isFinite(val)) return;
+    const clamped = Math.max(1, Math.min(MAX_BRUTE_LENGTH, Math.floor(val)));
     onChange({
       ...config,
       minLength: Math.min(config.minLength, clamped),
@@ -49,9 +60,30 @@ export function BruteForceAttack({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <p className="mode-lead">
+        完全不记得密码时使用：选好可能包含的字符和长度范围，软件会从短到长逐个尝试（支持中断后接着上次进度跑）。
+      </p>
+
       <div>
-        <span style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>
-          勾选参与枚举的字符集（自动去重，当前共 {charsetSize} 个唯一字符）：
+        <span className="sub-label">常用快捷选择：</span>
+        <div className="token-row">
+          {QUICK_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              className="token-chip"
+              disabled={disabled}
+              onClick={() => onChange({ ...config, ...preset.patch })}
+            >
+              <span>{preset.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <span className="sub-label">
+          密码里可能包含哪些字符？（当前共 {charsetSize} 个字符）
         </span>
         <div className="rules-grid" style={{ marginTop: 0 }}>
           {CHARSET_ITEMS.map((item) => {
@@ -74,76 +106,94 @@ export function BruteForceAttack({
         </div>
       </div>
 
-      <label className="field-label">
-        <span>追加自定义字符（可选）</span>
-        <input
-          type="text"
-          className="text-input mono"
-          value={config.customChars}
-          disabled={disabled}
-          placeholder="如：_-."
-          onChange={(e) => onChange({ ...config, customChars: e.target.value })}
-        />
-      </label>
-
       <div className="length-grid">
         <div className="range-box">
-          <span style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>最小长度</span>
+          <span style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>最短位数</span>
           <input
             type="range"
             min={1}
-            max={8}
+            max={MAX_BRUTE_LENGTH}
             value={config.minLength}
             disabled={disabled}
             aria-label="最小长度"
             onChange={(e) => setMinLength(Number(e.target.value))}
           />
-          <strong className="mono">{config.minLength}</strong>
+          <input
+            type="number"
+            min={1}
+            max={MAX_BRUTE_LENGTH}
+            value={config.minLength}
+            disabled={disabled}
+            aria-label="最小长度数值"
+            className="length-num-input mono"
+            onChange={(e) => setMinLength(Number(e.target.value))}
+          />
         </div>
 
         <div className="range-box">
-          <span style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>最大长度</span>
+          <span style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>最长位数</span>
           <input
             type="range"
             min={1}
-            max={8}
+            max={MAX_BRUTE_LENGTH}
             value={config.maxLength}
             disabled={disabled}
             aria-label="最大长度"
             onChange={(e) => setMaxLength(Number(e.target.value))}
           />
-          <strong className="mono">{config.maxLength}</strong>
+          <input
+            type="number"
+            min={1}
+            max={MAX_BRUTE_LENGTH}
+            value={config.maxLength}
+            disabled={disabled}
+            aria-label="最大长度数值"
+            className="length-num-input mono"
+            onChange={(e) => setMaxLength(Number(e.target.value))}
+          />
         </div>
       </div>
 
+      <details className="inline-collapse" open={config.customChars.length > 0}>
+        <summary>追加自定义字符（可选）</summary>
+        <div style={{ paddingTop: 8 }}>
+          <input
+            type="text"
+            className="text-input mono"
+            value={config.customChars}
+            disabled={disabled}
+            placeholder="例如只包含特定符号：_-."
+            onChange={(e) => onChange({ ...config, customChars: e.target.value })}
+          />
+        </div>
+      </details>
+
       {charsetSize === 0 && (
         <div className="notice warning-notice" role="status">
-          <strong>请至少选择一个字符集或输入自定义字符</strong>
-          <p>暴力枚举需要至少 1 个候选字符才能生成组合。</p>
+          <strong>请至少勾选一种字符类型</strong>
+          <p>例如勾选「纯数字」或「小写字母」后即可开始尝试。</p>
         </div>
       )}
 
-      {charsetSize > 0 && keyspace > 200_000n && (
+      {charsetSize > 0 && keyspace > 1_000_000n && (
         <div
-          className={`notice ${keyspace > 5_000_000n ? "error-notice" : "warning-notice"}`}
+          className={`notice ${keyspace > 100_000_000n ? "warning-notice" : ""}`}
           role="status"
         >
           <strong>
-            当前长度区间（{config.minLength}–{config.maxLength} 位）共 {formatBigCount(keyspace)} 种组合
+            {config.minLength === config.maxLength ? `${config.minLength} 位` : `${config.minLength}–${config.maxLength} 位`}共约 {formatBigCount(keyspace)} 种组合
           </strong>
           <p>
-            枚举采用流式生成不占用大量内存，但超过百万级组合在浏览器端耗时较长，建议缩小长度或配合「掩码攻击」/「CLI 导出」。
+            组合数较大时建议使用显卡（本机或远程 GPU）加速；如果你记得哪怕一点片段，切到「智能联想」通常快几百倍。
           </p>
         </div>
       )}
 
       {preview.length > 0 && (
         <div>
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>
-            起始枚举样例（前 {preview.length} 条）：
-          </span>
+          <span className="sub-label">起始尝试样例：</span>
           <div className="preview-strip">
-            {preview.map((sample) => (
+            {preview.slice(0, 10).map((sample) => (
               <span key={sample} className="preview-chip">
                 {sample}
               </span>

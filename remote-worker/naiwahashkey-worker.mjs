@@ -198,8 +198,8 @@ function hashcatRuleLines(config) {
   return lines;
 }
 function buildBruteMask(config) {
-  if (!config || !Number.isInteger(config.minLength) || !Number.isInteger(config.maxLength) || config.minLength < 1 || config.maxLength > 8 || config.minLength > config.maxLength) {
-    throw new Error("\u66B4\u529B\u679A\u4E3E\u957F\u5EA6\u9700\u6EE1\u8DB3 1 \u2264 \u6700\u5C0F\u957F\u5EA6 \u2264 \u6700\u5927\u957F\u5EA6 \u2264 8\u3002");
+  if (!config || !Number.isInteger(config.minLength) || !Number.isInteger(config.maxLength) || config.minLength < 1 || config.maxLength > 16 || config.minLength > config.maxLength) {
+    throw new Error("\u66B4\u529B\u679A\u4E3E\u957F\u5EA6\u9700\u6EE1\u8DB3 1 \u2264 \u6700\u5C0F\u957F\u5EA6 \u2264 \u6700\u5927\u957F\u5EA6 \u2264 16\u3002");
   }
   const standard = [
     [Boolean(config.digits), "?d", "0123456789"],
@@ -245,7 +245,11 @@ function buildRemoteHashcatArgs(options) {
     deviceMode,
     workloadProfile,
     gpuAvailable,
-    limit
+    limit,
+    skip,
+    sessionId,
+    restoreFilePath,
+    hwmonTempAbort
   } = options;
   if (!Number.isInteger(hashcatMode) || hashcatMode <= 0) {
     throw new Error("\u7F3A\u5C11\u6709\u6548\u7684 Hashcat \u6A21\u5F0F\u7F16\u53F7\u3002");
@@ -267,6 +271,23 @@ function buildRemoteHashcatArgs(options) {
     "-w",
     String(workloadProfile)
   ];
+  if (hwmonTempAbort === 0) {
+    args.push("--hwmon-disable");
+  } else if (typeof hwmonTempAbort === "number" && Number.isInteger(hwmonTempAbort) && hwmonTempAbort >= 60 && hwmonTempAbort <= 110) {
+    args.push(`--hwmon-temp-abort=${hwmonTempAbort}`);
+  }
+  if (sessionId) {
+    args.push("--session", sessionId);
+  }
+  if (restoreFilePath) {
+    args.push("--restore-file-path", restoreFilePath);
+  }
+  if (skip !== void 0 && skip > 0) {
+    if (!Number.isInteger(skip) || skip < 0) {
+      throw new Error("skip \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570\u3002");
+    }
+    args.push("--skip", String(skip));
+  }
   if (limit !== void 0) {
     if (!Number.isInteger(limit) || limit <= 0) {
       throw new Error("limit \u5FC5\u987B\u4E3A\u6B63\u6574\u6570\u3002");
@@ -423,14 +444,41 @@ function summarizeStatusDevices(json, detectedDevices) {
   return parts.length > 0 ? parts.join(" | ") : void 0;
 }
 function runHashcatJob(opts) {
-  const { hashcatBin, hashString, hashcatMode, attack, deviceMode, workloadProfile, gpuAvailable, detectedDevices, limit, onProgress } = opts;
+  const {
+    hashcatBin,
+    hashString,
+    hashcatMode,
+    attack,
+    deviceMode,
+    workloadProfile,
+    gpuAvailable,
+    detectedDevices,
+    limit,
+    skip,
+    sessionId,
+    restoreSession,
+    hwmonTempAbort,
+    onProgress
+  } = opts;
   if (typeof hashString !== "string" || hashString.trim().length === 0 || hashString.includes("\n") || hashString.includes("\r")) {
     throw new Error("hashString \u5FC5\u987B\u4E3A\u975E\u7A7A\u5355\u884C\u5B57\u7B26\u4E32\u3002");
   }
-  const tempDir = createPrivateTempDir();
+  const validSessionId = typeof sessionId === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(sessionId) ? sessionId : void 0;
+  let tempDir;
+  if (validSessionId) {
+    tempDir = path.join(os.tmpdir(), "naiwahashkey-sessions", validSessionId);
+    mkdirSync(tempDir, { recursive: true, mode: 448 });
+    try {
+      chmodSync(tempDir, 448);
+    } catch {
+    }
+  } else {
+    tempDir = createPrivateTempDir();
+  }
   let tempDirRemoved = false;
-  const cleanupTempDir = () => {
+  const cleanupTempDir = (force = false) => {
     if (tempDirRemoved) return;
+    if (validSessionId && !force) return;
     tempDirRemoved = true;
     safeRemoveDir(tempDir);
   };
@@ -438,39 +486,68 @@ function runHashcatJob(opts) {
   const wordlistFile = path.join(tempDir, "candidates.txt");
   const ruleFile = path.join(tempDir, "naiwahashkey.rule");
   const outFile = path.join(tempDir, "recovered.txt");
+  const restoreFilePath = validSessionId ? path.join(tempDir, `${validSessionId}.restore`) : void 0;
+  const canRestoreExisting = Boolean(validSessionId && restoreSession && restoreFilePath && existsSync(restoreFilePath));
   let args;
   try {
-    writePrivateFile(hashFile, `${hashString.trim()}
+    if (canRestoreExisting && restoreFilePath && validSessionId) {
+      args = [
+        "--session",
+        validSessionId,
+        "--restore",
+        "--restore-file-path",
+        restoreFilePath,
+        "--status",
+        "--status-json",
+        "--quiet"
+      ];
+    } else {
+      if (validSessionId) {
+        for (const f of [hashFile, wordlistFile, ruleFile, outFile, restoreFilePath].filter(Boolean)) {
+          if (existsSync(f)) {
+            try {
+              rmSync(f, { force: true });
+            } catch {
+            }
+          }
+        }
+      }
+      writePrivateFile(hashFile, `${hashString.trim()}
 `);
-    if (attack.mode === "dictionary") {
-      writeCandidateLines(wordlistFile, attack.candidates);
-    } else if (attack.mode === "rules") {
-      writeCandidateLines(wordlistFile, attack.baseWords);
-      const rules = hashcatRuleLines(attack.config);
-      writePrivateFile(ruleFile, `${rules.join("\n")}
+      if (attack.mode === "dictionary") {
+        writeCandidateLines(wordlistFile, attack.candidates);
+      } else if (attack.mode === "rules") {
+        writeCandidateLines(wordlistFile, attack.baseWords);
+        const rules = hashcatRuleLines(attack.config);
+        writePrivateFile(ruleFile, `${rules.join("\n")}
 `);
+      }
+      args = buildRemoteHashcatArgs({
+        hashFile,
+        outFile,
+        wordlistFile,
+        ruleFile,
+        hashcatMode,
+        attack,
+        deviceMode,
+        workloadProfile,
+        gpuAvailable,
+        limit,
+        skip: skip && skip > 0 ? skip : void 0,
+        sessionId: validSessionId,
+        restoreFilePath,
+        hwmonTempAbort
+      });
     }
-    args = buildRemoteHashcatArgs({
-      hashFile,
-      outFile,
-      wordlistFile,
-      ruleFile,
-      hashcatMode,
-      attack,
-      deviceMode,
-      workloadProfile,
-      gpuAvailable,
-      limit
-    });
   } catch (validationError) {
-    cleanupTempDir();
+    cleanupTempDir(true);
     throw validationError;
   }
   let child;
   try {
     child = spawn(hashcatBin, args, { stdio: ["pipe", "pipe", "pipe"] });
   } catch (spawnErr) {
-    cleanupTempDir();
+    cleanupTempDir(true);
     throw spawnErr;
   }
   const startedAt = Date.now();
@@ -484,7 +561,8 @@ function runHashcatJob(opts) {
   const settle = (result) => {
     if (settled) return;
     settled = true;
-    cleanupTempDir();
+    const preserveSession = result.status === "cancelled" || result.status === "error" && result.tried > 0;
+    cleanupTempDir(!preserveSession);
     resolveResult(result);
   };
   let stdoutBuf = "";
@@ -566,7 +644,9 @@ function runHashcatJob(opts) {
     } else if (code === 0 || code === 1) {
       settle({ status: "exhausted", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed });
     } else {
-      const detail = stderrLines.length > 0 ? stderrLines.join("\uFF1B") : `hashcat \u5F02\u5E38\u9000\u51FA\uFF08code=${String(code)}, signal=${String(signal)}\uFF09\u3002`;
+      const meaningfulStderr = stderrLines.filter((l) => !l.includes("nvmlDeviceGetFanSpeed(): Not Supported"));
+      const joined = meaningfulStderr.join("\uFF1B");
+      const detail = joined.includes("Temperature limit on GPU") ? "\u663E\u5361\u6E29\u5EA6\u8FBE\u5230\u4FDD\u62A4\u9608\u503C\uFF0C\u5DF2\u81EA\u52A8\u505C\u6B62\u5E76\u4FDD\u5B58\u5F53\u524D\u8FDB\u5EA6\u3002\u8BF7\u5728\u300C\u8BBE\u7F6E \u2192 \u7B97\u529B\u52A0\u901F\u300D\u4E2D\u8C03\u4F4E\u6027\u80FD\u6863\u4F4D\uFF08\u5982\u6539\u4E3A\u7701\u7535/\u5747\u8861\uFF09\u6216\u8C03\u9AD8\u6E29\u5EA6\u4FDD\u62A4\u4E0A\u9650\u540E\u518D\u70B9\u300C\u7EE7\u7EED\u4E0A\u6B21\u8FDB\u5EA6\u300D\u3002" : joined.length > 0 ? joined : `hashcat \u5F02\u5E38\u9000\u51FA\uFF08code=${String(code)}, signal=${String(signal)}\uFF09\u3002`;
       settle({ status: "error", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed: 0, errorMessage: detail });
     }
   });
@@ -576,9 +656,25 @@ function runHashcatJob(opts) {
       if (settled) return;
       cancelled = true;
       if (!child.killed) {
-        try {
-          child.kill("SIGKILL");
-        } catch {
+        if (validSessionId && !child.stdin.destroyed) {
+          try {
+            child.stdin.write("q");
+          } catch {
+          }
+          const killTimer = setTimeout(() => {
+            if (!child.killed) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+              }
+            }
+          }, 400);
+          killTimer.unref?.();
+        } else {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+          }
         }
       }
       const elapsedMs = Date.now() - startedAt;
@@ -600,7 +696,7 @@ function runHashcatJob(opts) {
 
 // src/remote/worker.ts
 var execFileAsync = promisify(execFile2);
-var WORKER_VERSION = "0.3.0";
+var WORKER_VERSION = "0.4.0";
 var DEFAULT_HOST = "127.0.0.1";
 var DEFAULT_PORT = 8787;
 var DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -876,6 +972,17 @@ async function createRemoteWorkerServer(options = {}) {
           }
           limit = body.limit;
         }
+        let skip;
+        if (body.skip !== void 0) {
+          if (typeof body.skip !== "number" || !Number.isInteger(body.skip) || body.skip < 0) {
+            sendJson(req, res, 400, { error: "skip \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570\u3002" });
+            return;
+          }
+          skip = body.skip > 0 ? body.skip : void 0;
+        }
+        const sessionId = typeof body.sessionId === "string" && VALID_JOB_ID.test(body.sessionId.trim()) ? body.sessionId.trim() : void 0;
+        const restoreSession = body.restoreSession === true;
+        const hwmonTempAbort = body.hwmonTempAbort === 0 ? 0 : typeof body.hwmonTempAbort === "number" && Number.isInteger(body.hwmonTempAbort) && body.hwmonTempAbort >= 60 && body.hwmonTempAbort <= 110 ? body.hwmonTempAbort : void 0;
         let clientDisconnected = false;
         res.once("close", () => {
           if (!res.writableEnded) clientDisconnected = true;
@@ -913,6 +1020,10 @@ async function createRemoteWorkerServer(options = {}) {
             gpuAvailable: detection.gpuAvailable,
             detectedDevices: detection.devices,
             limit,
+            skip,
+            sessionId,
+            restoreSession,
+            hwmonTempAbort,
             onProgress: (progress) => {
               job.progress = progress;
               for (const client of job.listeners) {

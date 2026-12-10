@@ -20,10 +20,23 @@ export const DEFAULT_COMPUTE_SETTINGS: HashcatComputeSettings = {
   enginePreference: "auto",
   deviceMode: "gpu",
   workloadProfile: 3,
+  hwmonTempAbort: 95,
+};
+
+export const DEFAULT_REMOTE_SSH_CONFIG = {
+  host: "",
+  port: 22,
+  username: "root",
+  authType: "password" as const,
+  keyPath: "",
+  remotePort: 8787,
+  autoBootstrap: true,
 };
 
 export const DEFAULT_REMOTE_WORKER_CONFIG: RemoteWorkerConfig = {
   enabled: false,
+  connectionMode: "ssh",
+  ssh: { ...DEFAULT_REMOTE_SSH_CONFIG },
   endpoint: "127.0.0.1:8787",
   token: "",
   autoConnect: true,
@@ -31,7 +44,8 @@ export const DEFAULT_REMOTE_WORKER_CONFIG: RemoteWorkerConfig = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: "dark",
+  theme: "light",
+  uiMode: "simple",
   savePlaintextPassword: true,
   checkUpdatesOnStartup: true,
   language: "zh-CN",
@@ -56,6 +70,14 @@ function sanitizeWorkloadProfile(value: unknown): HashcatWorkloadProfile {
   return DEFAULT_COMPUTE_SETTINGS.workloadProfile;
 }
 
+function sanitizeHwmonTempAbort(value: unknown): number {
+  if (value === 0) return 0;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 60 && value <= 110) {
+    return value;
+  }
+  return DEFAULT_COMPUTE_SETTINGS.hwmonTempAbort ?? 95;
+}
+
 function sanitizeComputeSettings(raw: unknown): HashcatComputeSettings {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_COMPUTE_SETTINGS };
   const value = raw as Partial<HashcatComputeSettings>;
@@ -63,15 +85,44 @@ function sanitizeComputeSettings(raw: unknown): HashcatComputeSettings {
     enginePreference: sanitizeEnginePreference(value.enginePreference),
     deviceMode: sanitizeDeviceMode(value.deviceMode),
     workloadProfile: sanitizeWorkloadProfile(value.workloadProfile),
+    hwmonTempAbort: sanitizeHwmonTempAbort(value.hwmonTempAbort),
+  };
+}
+
+function sanitizeRemoteSshConfig(raw: unknown): NonNullable<RemoteWorkerConfig["ssh"]> {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_REMOTE_SSH_CONFIG };
+  const value = raw as Partial<NonNullable<RemoteWorkerConfig["ssh"]>>;
+  const portNum = typeof value.port === "number" && Number.isInteger(value.port) && value.port >= 1 && value.port <= 65535
+    ? value.port
+    : 22;
+  const remotePortNum =
+    typeof value.remotePort === "number" && Number.isInteger(value.remotePort) && value.remotePort >= 1 && value.remotePort <= 65535
+      ? value.remotePort
+      : 8787;
+  return {
+    host: typeof value.host === "string" ? value.host.trim() : "",
+    port: portNum,
+    username: typeof value.username === "string" && value.username.trim() ? value.username.trim() : "root",
+    authType: value.authType === "key" ? "key" : "password",
+    keyPath: typeof value.keyPath === "string" ? value.keyPath.trim() : "",
+    remotePort: remotePortNum,
+    autoBootstrap: typeof value.autoBootstrap === "boolean" ? value.autoBootstrap : true,
   };
 }
 
 function sanitizeRemoteWorkerConfig(raw: unknown): RemoteWorkerConfig {
-  if (!raw || typeof raw !== "object") return { ...DEFAULT_REMOTE_WORKER_CONFIG };
+  if (!raw || typeof raw !== "object") {
+    return {
+      ...DEFAULT_REMOTE_WORKER_CONFIG,
+      ssh: { ...DEFAULT_REMOTE_SSH_CONFIG },
+    };
+  }
   const value = raw as Partial<RemoteWorkerConfig>;
   const rememberToken = typeof value.rememberToken === "boolean" ? value.rememberToken : true;
   return {
     enabled: typeof value.enabled === "boolean" ? value.enabled : false,
+    connectionMode: value.connectionMode === "direct" ? "direct" : "ssh",
+    ssh: sanitizeRemoteSshConfig(value.ssh),
     endpoint:
       typeof value.endpoint === "string" && value.endpoint.trim().length > 0
         ? value.endpoint.trim()
@@ -89,6 +140,8 @@ function serializeSettingsForStorage(settings: AppSettings): AppSettings {
     compute: sanitizeComputeSettings(settings.compute),
     remoteWorker: {
       ...settings.remoteWorker,
+      connectionMode: settings.remoteWorker.connectionMode === "direct" ? "direct" : "ssh",
+      ssh: sanitizeRemoteSshConfig(settings.remoteWorker.ssh),
       endpoint: settings.remoteWorker.endpoint.trim() || DEFAULT_REMOTE_WORKER_CONFIG.endpoint,
       token: settings.remoteWorker.rememberToken ? settings.remoteWorker.token.trim() : "",
     },
@@ -101,12 +154,13 @@ export function loadSettings(): AppSettings {
     return {
       ...DEFAULT_SETTINGS,
       compute: { ...DEFAULT_COMPUTE_SETTINGS },
-      remoteWorker: { ...DEFAULT_REMOTE_WORKER_CONFIG },
+      remoteWorker: { ...DEFAULT_REMOTE_WORKER_CONFIG, ssh: { ...DEFAULT_REMOTE_SSH_CONFIG } },
     };
   }
   const value = raw as Partial<AppSettings>;
   return {
-    theme: value.theme === "light" ? "light" : "dark",
+    theme: value.theme === "dark" ? "dark" : "light",
+    uiMode: value.uiMode === "pro" ? "pro" : "simple",
     savePlaintextPassword:
       typeof value.savePlaintextPassword === "boolean" ? value.savePlaintextPassword : true,
     checkUpdatesOnStartup:
@@ -119,7 +173,8 @@ export function loadSettings(): AppSettings {
 
 export function saveSettingsResult(settings: AppSettings): SettingsMutationResult {
   const normalized: AppSettings = {
-    theme: settings.theme === "light" ? "light" : "dark",
+    theme: settings.theme === "dark" ? "dark" : "light",
+    uiMode: settings.uiMode === "pro" ? "pro" : "simple",
     savePlaintextPassword: Boolean(settings.savePlaintextPassword),
     checkUpdatesOnStartup:
       typeof settings.checkUpdatesOnStartup === "boolean" ? settings.checkUpdatesOnStartup : true,
@@ -127,6 +182,8 @@ export function saveSettingsResult(settings: AppSettings): SettingsMutationResul
     compute: sanitizeComputeSettings(settings.compute),
     remoteWorker: {
       enabled: Boolean(settings.remoteWorker?.enabled),
+      connectionMode: settings.remoteWorker?.connectionMode === "direct" ? "direct" : "ssh",
+      ssh: sanitizeRemoteSshConfig(settings.remoteWorker?.ssh),
       endpoint:
         typeof settings.remoteWorker?.endpoint === "string" &&
         settings.remoteWorker.endpoint.trim().length > 0

@@ -1,12 +1,16 @@
 import { useState } from "react";
 import type {
   AttackMode,
+  CrackCheckpoint,
   CrackProgress,
   CrackResult,
   CrackStatus,
   EngineKind,
   HashcatDeviceMode,
+  HashTestedRecord,
+  UiAttackTab,
 } from "../../core/types.ts";
+import { formatHumanSpeed, isExcessiveEta } from "../../core/crack/autoPipeline.ts";
 import { formatDuration, formatEta, formatNumber, formatSpeed } from "../format.ts";
 
 interface CrackRunnerProps {
@@ -16,6 +20,7 @@ interface CrackRunnerProps {
   candidateCount: number;
   candidateCountLabel?: string;
   attackMode?: AttackMode;
+  uiTab?: UiAttackTab;
   engineKind?: EngineKind;
   deviceMode?: HashcatDeviceMode;
   gpuSummary?: string | null;
@@ -23,34 +28,46 @@ interface CrackRunnerProps {
   progress: CrackProgress | null;
   result: CrackResult | null;
   savePlaintextPassword: boolean;
+  /** Interrupted checkpoint for the current hash + mode + config */
+  activeCheckpoint?: CrackCheckpoint | null;
+  /** Previously exhausted runs remembered for this same hash */
+  testedRecords?: HashTestedRecord[];
+  /** Friendly notice when brute-force auto-skips previously exhausted shorter lengths */
+  autoSkipNotice?: string | null;
+  extractState?: { status: "idle" | "extracting" | "done" | "error"; message?: string };
+  onOneClickExtract?: () => void;
   onStart: () => void;
+  onResumeCheckpoint?: () => void;
+  onClearHashMemory?: () => void;
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
   onOpenSettings?: () => void;
 }
 
-const MODE_LABELS: Record<AttackMode, string> = {
-  dictionary: "字典攻击",
-  mask: "掩码攻击",
-  bruteforce: "暴力枚举",
-  rules: "规则攻击",
+const TAB_LABELS: Record<UiAttackTab, string> = {
+  bruteforce: "暴力破解",
+  dictionary: "字典破解",
+  smart: "智能联想",
+  mask: "按格式猜测",
+  special: "特殊加速",
 };
 
-const DEVICE_MODE_LABELS: Record<HashcatDeviceMode, string> = {
-  gpu: "GPU 模式 (-D 2)",
-  auto: "自动（优先 GPU）",
-  cpu: "CPU 模式 (-D 1)",
+const MODE_LABELS: Record<AttackMode, string> = {
+  dictionary: "字典破解",
+  mask: "按格式猜测",
+  bruteforce: "暴力破解",
+  rules: "字典智能变形",
 };
 
 function engineBadgeText(engineKind: EngineKind, gpuSummary?: string | null): string {
   if (engineKind === "remote-hashcat") {
-    return gpuSummary ? `远程 Linux GPU · ${gpuSummary}` : "远程 Linux GPU 引擎";
+    return gpuSummary ? `远程 GPU · ${gpuSummary}` : "远程 Linux GPU";
   }
   if (engineKind === "tauri-hashcat") {
-    return gpuSummary ? `本机 GPU · ${gpuSummary}` : "Hashcat 桌面引擎";
+    return gpuSummary ? `本机 GPU · ${gpuSummary}` : "本机 Hashcat";
   }
-  return "浏览器 Worker 引擎";
+  return "本地离线 CPU";
 }
 
 export function CrackRunner({
@@ -59,15 +76,22 @@ export function CrackRunner({
   disabledReason,
   candidateCount,
   candidateCountLabel,
-  attackMode = "dictionary",
+  attackMode = "bruteforce",
+  uiTab,
   engineKind = "browser",
-  deviceMode = "gpu",
   gpuSummary = null,
   engineFallbackReason = null,
   progress,
   result,
   savePlaintextPassword,
+  activeCheckpoint = null,
+  testedRecords = [],
+  autoSkipNotice = null,
+  extractState,
+  onOneClickExtract,
   onStart,
+  onResumeCheckpoint,
+  onClearHashMemory,
   onPause,
   onResume,
   onCancel,
@@ -95,12 +119,11 @@ export function CrackRunner({
   }
 
   const displayTotal = candidateCountLabel ?? formatNumber(candidateCount);
-  const runLocationLabel =
-    engineKind === "remote-hashcat"
-      ? `远端自建 Linux GPU（${DEVICE_MODE_LABELS[deviceMode]}）`
-      : engineKind === "tauri-hashcat"
-        ? `本机 Hashcat（${DEVICE_MODE_LABELS[deviceMode]}）`
-        : "本地浏览器";
+  const modeDisplay = uiTab ? TAB_LABELS[uiTab] : MODE_LABELS[attackMode];
+  const checkpointPercent =
+    activeCheckpoint && activeCheckpoint.total > 0
+      ? Math.min(99.9, (activeCheckpoint.tried / activeCheckpoint.total) * 100)
+      : 0;
 
   return (
     <section
@@ -116,59 +139,105 @@ export function CrackRunner({
     >
       <div className="section-header">
         <div className="section-step">
-          <span className="step-dot">4</span>
           <h3 id="runner-title" style={{ marginBottom: 0 }}>
-            开始与进度
+            运行与结果
           </h3>
-          <span className="pill tone-muted">{MODE_LABELS[attackMode]}</span>
+          <span className="pill tone-muted">{modeDisplay}</span>
           <span className={`pill ${engineKind === "browser" ? "tone-muted" : "tone-brand"}`}>
             {engineBadgeText(engineKind, gpuSummary)}
           </span>
         </div>
-        {isRunning && <span className="pill tone-brand">碰撞进行中…</span>}
-        {isPaused && <span className="pill tone-warning">已暂停</span>}
-        {status === "found" && <span className="pill tone-success">密码已找回</span>}
-        {status === "exhausted" && <span className="pill tone-warning">候选空间已耗尽</span>}
-        {status === "cancelled" && <span className="pill tone-muted">已取消</span>}
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {isRunning && <span className="pill tone-brand">运行中…</span>}
+          {isPaused && <span className="pill tone-warning">已暂停</span>}
+          {status === "found" && <span className="pill tone-success">已找回密码</span>}
+          {status === "exhausted" && <span className="pill tone-warning">本轮未命中</span>}
+          {status === "cancelled" && <span className="pill tone-muted">已停止（进度已存）</span>}
+          {!isActive && onOpenSettings && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenSettings}>
+              算力设置
+            </button>
+          )}
+        </div>
       </div>
 
-      {!isActive && (
-        <>
-          <div className="runner-bar">
-            <div>
-              <p style={{ marginBottom: 0 }}>
-                {canStart
-                  ? `已就绪：将以「${MODE_LABELS[attackMode]}」在${runLocationLabel}尝试共 ${displayTotal} 条候选。`
-                  : disabledReason ?? "请先选择有效的加密压缩包并配置候选空间。"}
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary btn-lg"
-              disabled={!canStart}
-              onClick={onStart}
-            >
-              {status === "idle" ? "开始碰撞" : "重新开始碰撞"}
+      {!isActive && activeCheckpoint && canStart && (
+        <div className="resume-banner" role="status">
+          <div className="resume-banner-text">
+            <strong>检测到上次中断的进度（{checkpointPercent.toFixed(1)}%）</strong>
+            <span>
+              已尝试 {formatNumber(activeCheckpoint.tried)} /{" "}
+              {activeCheckpoint.totalLabel ?? formatNumber(activeCheckpoint.total)} 条，续跑将直接跳过已测组合。
+            </span>
+          </div>
+          <div className="resume-banner-actions">
+            {onResumeCheckpoint && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onResumeCheckpoint}
+              >
+                继续上次进度
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={onStart}>
+              从头重新跑
             </button>
           </div>
+        </div>
+      )}
 
-          <div className="runner-subbar">
-            <span>
-              {engineKind === "remote-hashcat"
-                ? "隐私边界：仅向你自建的远程 Linux GPU 节点发送提取后的哈希与攻击参数，原压缩包不离开本地。"
-                : engineFallbackReason
-                  ? engineFallbackReason
-                  : engineKind === "tauri-hashcat"
-                    ? `默认 GPU 模式已配置（${DEVICE_MODE_LABELS[deviceMode]}），可直接使用本机显卡加速。`
-                    : "当前使用浏览器离线引擎；可在设置中连接自建 Linux GPU（SSH）或在 Windows 桌面版启用本机 GPU 加速。"}
-            </span>
-            {onOpenSettings && (
-              <button type="button" className="btn btn-sm" onClick={onOpenSettings}>
-                GPU / 远程节点设置
+      {!isActive && autoSkipNotice && (
+        <div className="notice" role="status" style={{ marginBottom: 12 }}>
+          <strong>已自动跳过该压缩包曾跑完的范围</strong>
+          <p>{autoSkipNotice}</p>
+        </div>
+      )}
+
+      {!isActive && !activeCheckpoint && (
+        <div className="runner-bar">
+          <div>
+            <p style={{ marginBottom: 0 }}>
+              {canStart
+                ? `已就绪：将尝试共 ${displayTotal} 条候选密码。`
+                : disabledReason ?? "请先配置找回方式。"}
+            </p>
+            {engineFallbackReason && (
+              <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--muted)" }}>
+                {engineFallbackReason}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-lg"
+            disabled={!canStart}
+            onClick={onStart}
+          >
+            {status === "idle" ? "开始找回密码" : "重新开始"}
+          </button>
+        </div>
+      )}
+
+      {!isActive && testedRecords.length > 0 && (
+        <div className="tested-memory-bar">
+          <div className="tested-memory-head">
+            <span>同一个压缩包已记住的排查记录：</span>
+            {onClearHashMemory && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onClearHashMemory}>
+                清空记忆
               </button>
             )}
           </div>
-        </>
+          <div className="tested-memory-chips">
+            {testedRecords.slice(0, 6).map((rec) => (
+              <span key={rec.id} className={`tested-chip${rec.status === "found" ? " is-found" : ""}`}>
+                {rec.status === "found" ? "✓ 已找回：" : "✓ 已排查："}
+                {rec.summary}
+              </span>
+            ))}
+          </div>
+        </div>
       )}
 
       {isActive && progress && (
@@ -181,7 +250,7 @@ export function CrackRunner({
               )}
               {progress.currentCandidate !== undefined && (
                 <span className="candidate-live-pill">
-                  <span>当前尝试</span>
+                  <span>正在试</span>
                   <code>{progress.currentCandidate || "(空密码)"}</code>
                 </span>
               )}
@@ -197,7 +266,7 @@ export function CrackRunner({
                 </button>
               )}
               <button type="button" className="btn btn-danger" onClick={onCancel}>
-                取消
+                停止并存进度
               </button>
             </div>
           </div>
@@ -219,10 +288,10 @@ export function CrackRunner({
           <div className="telemetry-grid">
             <div className="telemetry-cell">
               <span>当前速度</span>
-              <strong>{formatSpeed(progress.speed)}</strong>
+              <strong>{isPaused ? formatSpeed(0) : formatHumanSpeed(progress.speed)}</strong>
             </div>
             <div className="telemetry-cell">
-              <span>已尝试 / 总候选</span>
+              <span>已尝试 / 总数</span>
               <strong>
                 {formatNumber(progress.tried)} / {progress.totalLabel ?? formatNumber(progress.total)}
               </strong>
@@ -236,6 +305,13 @@ export function CrackRunner({
               <strong>{isPaused ? "已暂停" : formatEta(progress.etaSeconds)}</strong>
             </div>
           </div>
+
+          {isRunning && isExcessiveEta(progress.etaSeconds) && (
+            <div className="notice warning-notice" style={{ marginTop: 12 }} role="status">
+              <strong>当前组合过多（预计超过 30 天），硬猜很难跑完</strong>
+              <p>建议先停止保存进度，切换「智能联想」补充记忆片段或缩小范围，通常可提速数千倍。</p>
+            </div>
+          )}
         </div>
       )}
 
@@ -248,14 +324,36 @@ export function CrackRunner({
               </span>
               <div className="password-value">{result.password === "" ? "(空密码)" : result.password}</div>
             </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void copyPassword(result.password!)}
-            >
-              {copied ? "已复制到剪贴板" : "复制密码"}
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {onOneClickExtract && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={extractState?.status === "extracting"}
+                  onClick={onOneClickExtract}
+                >
+                  {extractState?.status === "extracting" ? "正在解压…" : "一键解压"}
+                </button>
+              )}
+              <button
+                type="button"
+                className={onOneClickExtract ? "btn" : "btn btn-primary"}
+                onClick={() => void copyPassword(result.password!)}
+              >
+                {copied ? "已复制到剪贴板" : "复制密码"}
+              </button>
+            </div>
           </div>
+
+          {extractState?.message && (
+            <div
+              className={`notice ${extractState.status === "error" ? "warning-notice" : ""}`}
+              style={{ marginTop: 10 }}
+              role="status"
+            >
+              <p style={{ margin: 0 }}>{extractState.message}</p>
+            </div>
+          )}
 
           <div className="telemetry-grid">
             <div className="telemetry-cell">
@@ -280,17 +378,16 @@ export function CrackRunner({
 
       {status === "exhausted" && result && (
         <div style={{ marginTop: 14 }}>
-          <p style={{ marginBottom: 10 }}>
-            <strong>未在当前候选空间中找到密码。</strong>
-            共尝试 {formatNumber(result.tried)} 条候选（耗时 {formatDuration(result.elapsedMs)}，平均{" "}
-            {formatSpeed(result.avgSpeed)}）。你可以直接切换上方攻击模式（如规则变换或掩码）或补充词表后重新运行。
+          <p style={{ marginBottom: 0 }}>
+            <strong>这轮未找到密码（已记住本次排查范围，不会重复跑）。</strong>
+            共尝试 {formatNumber(result.tried)} 条（耗时 {formatDuration(result.elapsedMs)}）。可以换上方其他模式继续试。
           </p>
         </div>
       )}
 
       {status === "error" && result?.errorMessage && (
         <div className="notice error-notice" role="alert" style={{ marginTop: 14 }}>
-          <strong>碰撞过程中发生错误</strong>
+          <strong>运行中断</strong>
           <p>{result.errorMessage}</p>
         </div>
       )}

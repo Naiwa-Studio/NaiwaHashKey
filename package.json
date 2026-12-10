@@ -1,7 +1,7 @@
 {
   "name": "naiwahashkey",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "Free and open-source archive password recovery. Local processing, custom wordlists, privacy by design.",
   "scripts": {

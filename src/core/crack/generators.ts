@@ -18,6 +18,7 @@ export const PRINTABLE_ASCII_CHARSET = (() => {
 
 const PREVIEW_COUNT = 12;
 const MAX_MASK_LENGTH = 64;
+export const MAX_BRUTE_LENGTH = 16;
 
 interface MaskToken {
   literal?: string;
@@ -118,13 +119,23 @@ function* takeStrings(iterator: Iterable<string>, count: number): Generator<stri
   }
 }
 
-function* iterateTokens(tokens: MaskToken[]): Generator<string> {
+function* iterateTokens(tokens: MaskToken[], skip = 0n): Generator<string> {
   if (tokens.length === 0) {
-    yield "";
+    if (skip === 0n) yield "";
     return;
   }
   const positions = tokens.map((token) => codePoints(token.charset ?? token.literal ?? ""));
   const indices = new Uint32Array(positions.length);
+  if (skip > 0n) {
+    let rem = skip;
+    for (let index = positions.length - 1; index >= 0; index -= 1) {
+      const radix = BigInt(positions[index].length);
+      if (radix === 0n) return;
+      indices[index] = Number(rem % radix);
+      rem /= radix;
+    }
+    if (rem > 0n) return;
+  }
   for (;;) {
     let output = "";
     for (let index = 0; index < positions.length; index += 1) output += positions[index][indices[index]];
@@ -140,10 +151,11 @@ function* iterateTokens(tokens: MaskToken[]): Generator<string> {
   }
 }
 
-export function* iterateMask(config: MaskAttackConfig): Generator<string> {
+export function* iterateMask(config: MaskAttackConfig, skip = 0n): Generator<string> {
   const analysis = parseMask(config);
   if (analysis.error) throw new Error(analysis.error);
-  yield* iterateTokens(analysis.tokens);
+  if (skip < 0n || skip >= analysis.keyspace) return;
+  yield* iterateTokens(analysis.tokens, skip);
 }
 
 function bruteForceCharset(config: BruteForceConfig): string {
@@ -162,8 +174,8 @@ function analyzeBruteForce(config: BruteForceConfig): { charset: string; charset
   let error: string | null = null;
   if (!Number.isInteger(config.minLength) || !Number.isInteger(config.maxLength)) {
     error = "暴力枚举长度必须是整数。";
-  } else if (config.minLength < 1 || config.maxLength > 8 || config.minLength > config.maxLength) {
-    error = "暴力枚举长度需满足 1 ≤ 最小长度 ≤ 最大长度 ≤ 8。";
+  } else if (config.minLength < 1 || config.maxLength > MAX_BRUTE_LENGTH || config.minLength > config.maxLength) {
+    error = `暴力枚举长度需满足 1 ≤ 最小长度 ≤ 最大长度 ≤ ${MAX_BRUTE_LENGTH}。`;
   } else if (charsetChars.length === 0) {
     error = "暴力枚举至少需要 1 个候选字符。";
   }
@@ -188,12 +200,22 @@ export function estimateBruteForce(config: BruteForceConfig): BruteForceEstimate
   return { charset: analysis.charset, charsetSize: analysis.charsetChars.length, keyspace, preview, error: analysis.error };
 }
 
-function* enumerateLength(charset: string[], length: number): Generator<string> {
+function* enumerateLength(charset: string[], length: number, skip = 0n): Generator<string> {
   if (length === 0) {
-    yield "";
+    if (skip === 0n) yield "";
     return;
   }
   const indices = new Uint32Array(length);
+  if (skip > 0n) {
+    const radix = BigInt(charset.length);
+    if (radix === 0n) return;
+    let rem = skip;
+    for (let index = length - 1; index >= 0; index -= 1) {
+      indices[index] = Number(rem % radix);
+      rem /= radix;
+    }
+    if (rem > 0n) return;
+  }
   for (;;) {
     let output = "";
     for (let index = 0; index < length; index += 1) output += charset[indices[index]];
@@ -209,11 +231,19 @@ function* enumerateLength(charset: string[], length: number): Generator<string> 
   }
 }
 
-export function* iterateBruteForce(config: BruteForceConfig): Generator<string> {
+export function* iterateBruteForce(config: BruteForceConfig, skip = 0n): Generator<string> {
   const analysis = analyzeBruteForce(config);
   if (analysis.error) throw new Error(analysis.error);
+  let remainingSkip = skip > 0n ? skip : 0n;
+  const radix = BigInt(analysis.charsetChars.length);
   for (let length = config.minLength; length <= config.maxLength; length += 1) {
-    yield* enumerateLength(analysis.charsetChars, length);
+    const bucketSize = radix ** BigInt(length);
+    if (remainingSkip >= bucketSize) {
+      remainingSkip -= bucketSize;
+      continue;
+    }
+    yield* enumerateLength(analysis.charsetChars, length, remainingSkip);
+    remainingSkip = 0n;
   }
 }
 
@@ -301,11 +331,17 @@ function acceptGloballyUnique(seen: Set<string>, candidate: string): boolean {
   return true;
 }
 
-export function* iterateRules(baseWords: Iterable<string>, config: RulesAttackConfig): Generator<string> {
+export function* iterateRules(baseWords: Iterable<string>, config: RulesAttackConfig, skip = 0n): Generator<string> {
   const globalSeen = new Set<string>();
+  let skipped = 0n;
   for (const base of baseWords) {
     for (const candidate of dedupedRuleVariants(base, config)) {
-      if (acceptGloballyUnique(globalSeen, candidate)) yield candidate;
+      if (!acceptGloballyUnique(globalSeen, candidate)) continue;
+      if (skipped < skip) {
+        skipped += 1n;
+        continue;
+      }
+      yield candidate;
     }
   }
 }
@@ -328,12 +364,19 @@ export function estimateRules(baseWords: readonly string[], config: RulesAttackC
   return { estimatedTotal, previewRows };
 }
 
-export function* iterateAttackCandidates(attack: AttackSpec): Generator<string> {
+export function* iterateAttackCandidates(attack: AttackSpec, skip = 0n): Generator<string> {
+  const safeSkip = skip > 0n ? skip : 0n;
   switch (attack.mode) {
-    case "dictionary": yield* attack.candidates; return;
-    case "mask": yield* iterateMask(attack.config); return;
-    case "bruteforce": yield* iterateBruteForce(attack.config); return;
-    case "rules": yield* iterateRules(attack.baseWords, attack.config); return;
+    case "dictionary": {
+      const start = safeSkip > BigInt(attack.candidates.length) ? attack.candidates.length : Number(safeSkip);
+      for (let i = start; i < attack.candidates.length; i += 1) {
+        yield attack.candidates[i];
+      }
+      return;
+    }
+    case "mask": yield* iterateMask(attack.config, safeSkip); return;
+    case "bruteforce": yield* iterateBruteForce(attack.config, safeSkip); return;
+    case "rules": yield* iterateRules(attack.baseWords, attack.config, safeSkip); return;
     default: throw new Error("不支持的攻击模式");
   }
 }

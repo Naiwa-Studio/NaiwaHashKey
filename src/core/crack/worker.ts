@@ -65,11 +65,14 @@ async function runBatch(message: StartMessage): Promise<void> {
   const { target: crackTarget, candidates } = message;
   const attack = message.attack ?? (candidates ? { mode: "dictionary" as const, candidates } : undefined);
   if (!attack) { complete("error", undefined, "未提供候选密码或攻击模式。"); return; }
+  const initialSkip = typeof message.skip === "number" && Number.isFinite(message.skip) && message.skip > 0
+    ? Math.floor(message.skip)
+    : 0;
   let total = 0;
   let totalLabel = "0";
-  let tried = 0;
+  let tried = initialSkip;
   let lastProgressElapsed = 0;
-  let lastProgressTried = 0;
+  let lastProgressTried = initialSkip;
   let lastSpeed = 0;
 
   function currentProgress(force = false): CrackProgress {
@@ -111,6 +114,7 @@ async function runBatch(message: StartMessage): Promise<void> {
     state = "finished";
     reportCurrentProgress = null;
     const elapsed = elapsedMs();
+    const sessionTried = Math.max(0, tried - initialSkip);
     scope.postMessage({
       type: "complete",
       result: {
@@ -119,7 +123,7 @@ async function runBatch(message: StartMessage): Promise<void> {
         tried,
         total,
         elapsedMs: elapsed,
-        avgSpeed: elapsed > 0 ? (tried / elapsed) * 1000 : 0,
+        avgSpeed: elapsed > 0 ? (sessionTried / elapsed) * 1000 : 0,
         errorMessage: status === "error" ? errorMessage : undefined,
       },
     });
@@ -134,12 +138,14 @@ async function runBatch(message: StartMessage): Promise<void> {
   try {
     const keyspace = estimateAttackKeyspace(attack);
     total = keyspace > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(keyspace);
+    tried = Math.min(initialSkip, total);
+    lastProgressTried = tried;
     totalLabel = keyspace > 999_999_999n ? `${keyspace.toString()[0]}.${keyspace.toString().slice(1,3)}×10^${keyspace.toString().length-1}` : new Intl.NumberFormat("zh-CN").format(Number(keyspace));
     postProgress(true);
     let lastYield = now();
     let lastProgressPost = now();
 
-    for (const candidate of iterateAttackCandidates(attack)) {
+    for (const candidate of iterateAttackCandidates(attack, BigInt(tried))) {
       await waitWhilePaused();
       if (currentState() === "cancelled") {
         complete("cancelled");

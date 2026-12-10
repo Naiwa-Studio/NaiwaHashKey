@@ -16,15 +16,15 @@ const RULE_PRESETS: Array<{
   title: string;
   desc: string;
 }> = [
-  { id: "capitalize", title: "首字母大写 (c)", desc: "naiwa → Naiwa" },
-  { id: "upper", title: "全大写 (u)", desc: "naiwa → NAIWA" },
-  { id: "lower", title: "全小写 (l)", desc: "Naiwa → naiwa" },
-  { id: "reverse", title: "字符串反转 (r)", desc: "naiwa → awian" },
-  { id: "duplicate", title: "双倍重复 (d)", desc: "naiwa → naiwanaiwa" },
-  { id: "appendDigits", title: "常见数字后缀", desc: "追加 1 / 123 / 1234 / 666 / 888" },
-  { id: "appendYears", title: "常见年份后缀", desc: "追加 2020–2026 / 99 / 00" },
-  { id: "appendSymbols", title: "常见符号后缀", desc: "追加 ! / @ / # / ? / 123!" },
-  { id: "leet", title: "Leet 变换 (s)", desc: "a→4, e→3, i→1, o→0, s→5" },
+  { id: "capitalize", title: "首字母大写", desc: "naiwa → Naiwa" },
+  { id: "upper", title: "全部大写", desc: "naiwa → NAIWA" },
+  { id: "lower", title: "全部小写", desc: "Naiwa → naiwa" },
+  { id: "reverse", title: "倒序反转", desc: "naiwa → awian" },
+  { id: "duplicate", title: "重复两遍", desc: "naiwa → naiwanaiwa" },
+  { id: "appendDigits", title: "末尾加常见数字", desc: "加 1 / 123 / 1234 / 666 / 888" },
+  { id: "appendYears", title: "末尾加常见年份", desc: "加 2020–2026 / 99 / 00" },
+  { id: "appendSymbols", title: "末尾加常见符号", desc: "加 ! / @ / # / ? / 123!" },
+  { id: "leet", title: "字母换数字", desc: "a→4, e→3, i→1, o→0, s→5" },
 ];
 
 export function RulesAttack({

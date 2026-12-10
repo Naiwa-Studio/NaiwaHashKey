@@ -8,11 +8,22 @@ import { fileURLToPath } from "node:url";
 import { inspectArchive as defaultInspectArchive } from "../core/archive.ts";
 import { verifyCandidate as defaultVerifyCandidate } from "../core/crack/verify.ts";
 import { iterateAttackCandidates, estimateAttackKeyspace, parseMask, estimateBruteForce } from "../core/crack/generators.ts";
+import { estimatePatternKeyspace, iteratePatternCandidates } from "../core/crack/pattern.ts";
 import { detectHashcat as defaultDetectHashcat, runHashcatJob as defaultRunHashcatJob } from "../core/crack/hashcatRunner.ts";
 import type { HashcatRunHandle } from "../core/crack/hashcatRunner.ts";
 import { normalizeRemoteEndpoint } from "../core/crack/remoteEngine.ts";
+import { DEFAULT_SMART_CLUES_CONFIG, generateSmartClues } from "../core/smartClues.ts";
 import { BUILTIN_WORDLISTS } from "../core/wordlist.ts";
-import type { AttackSpec, ArchiveCrackTarget, RulePresetId, HashcatDeviceMode, HashcatWorkloadProfile } from "../core/types.ts";
+import type {
+  AttackSpec,
+  ArchiveCrackTarget,
+  RulePresetId,
+  HashcatDeviceMode,
+  HashcatWorkloadProfile,
+  PatternAttackConfig,
+  PatternSegment,
+  SmartCluesConfig,
+} from "../core/types.ts";
 
 const PROTOCOL_VERSION = "2024-11-05";
 const MAX_JOBS = 4;
@@ -30,6 +41,7 @@ interface Job {
   id: string;
   engine: Engine;
   status: "running" | "cancelling" | "found" | "exhausted" | "cancelled" | "error";
+  skip: number;
   tried: number;
   total: number;
   startedAt: number;
@@ -204,7 +216,42 @@ function maxAttempts(value: unknown): number | null {
   return Math.min(value, MAX_INLINE_CANDIDATES);
 }
 
-interface AttackRequest { attack: AttackSpec; cap: number | null; engine: Engine }
+function skipOffset(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error("skip 必须是非负整数。");
+  return value;
+}
+
+const MAX_WORDLIST_FILE_BYTES = 32 * 1024 * 1024;
+
+async function readLocalWordlistFile(filePath: string, context: McpServerContext): Promise<string[]> {
+  const opened = await openArchiveFile(filePath, context);
+  try {
+    if (opened.blob.size > MAX_WORDLIST_FILE_BYTES) {
+      throw new Error(`wordlist_path 文件超过 ${MAX_WORDLIST_FILE_BYTES / (1024 * 1024)} MiB 上限。`);
+    }
+    const text = await opened.blob.text();
+    const out: string[] = [];
+    for (const rawLine of text.split(/\r?\n/)) {
+      if (!rawLine) continue;
+      if (rawLine.length <= MAX_CANDIDATE_CHARS) {
+        out.push(rawLine);
+        if (out.length >= MAX_INLINE_CANDIDATES) break;
+      }
+    }
+    return out;
+  } finally {
+    await opened.close().catch(() => undefined);
+  }
+}
+
+interface AttackRequest {
+  attack: AttackSpec;
+  patternConfig?: PatternAttackConfig;
+  cap: number | null;
+  skip: number;
+  engine: Engine;
+}
 
 function engineFromArgs(args: Record<string, unknown>): Engine {
   const raw = asString(args.engine) ?? "cpu";
@@ -226,8 +273,11 @@ function engineWorkloadProfileFromArgs(args: Record<string, unknown>): HashcatWo
 
 function gpuLimitFromRequest(request: AttackRequest): number {
   if (request.cap !== null) return request.cap;
-  const keyspace = estimateAttackKeyspace(request.attack);
-  if (keyspace <= BigInt(MAX_INLINE_CANDIDATES)) return Number(keyspace);
+  const keyspace = request.patternConfig
+    ? estimatePatternKeyspace(request.patternConfig)
+    : estimateAttackKeyspace(request.attack);
+  const remaining = keyspace > BigInt(request.skip) ? keyspace - BigInt(request.skip) : 0n;
+  if (remaining <= BigInt(MAX_INLINE_CANDIDATES)) return Math.max(1, Number(remaining));
   throw new Error("gpu-local / gpu-remote 引擎的任务必须指定 max_attempts，或攻击的候选空间不超过上限。");
 }
 
@@ -326,10 +376,59 @@ async function refreshRemoteJob(job: Job, context: McpServerContext): Promise<vo
   }
 }
 
-function attackFromArgs(args: Record<string, unknown>): AttackRequest {
-  const mode = asString(args.attack_mode) ?? "dictionary";
+async function attackFromArgs(args: Record<string, unknown>, context: McpServerContext): Promise<AttackRequest> {
+  const mode = asString(args.attack_mode) ?? (args.segments || args.patterns ? "pattern" : args.clues ? "clues" : "dictionary");
   const cap = maxAttempts(args.max_attempts);
+  const skip = skipOffset(args.skip);
   const engine = engineFromArgs(args);
+
+  if (mode === "pattern") {
+    const rawSegments = Array.isArray(args.segments) ? (args.segments as PatternSegment[]) : undefined;
+    const rawPatterns = Array.isArray(args.patterns)
+      ? args.patterns.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+      : undefined;
+    const patternConfig: PatternAttackConfig = {
+      ...(rawSegments && rawSegments.length > 0 ? { segments: rawSegments } : {}),
+      ...(rawPatterns && rawPatterns.length > 0 ? { patterns: rawPatterns } : {}),
+    };
+    const keyspace = estimatePatternKeyspace(patternConfig);
+    if (keyspace === 0n) throw new Error("pattern 模式没有生成任何候选密码。");
+    if (engine !== "cpu") {
+      const limit = cap ?? Math.min(Number(keyspace > BigInt(MAX_INLINE_CANDIDATES) ? MAX_INLINE_CANDIDATES : keyspace), MAX_INLINE_CANDIDATES);
+      const candidates: string[] = [];
+      for (const candidate of iteratePatternCandidates(patternConfig, BigInt(skip))) {
+        candidates.push(candidate);
+        if (candidates.length >= limit) break;
+      }
+      if (!candidates.length) throw new Error("skip 跳过范围超出了 pattern 候选总数。");
+      return { attack: { mode: "dictionary", candidates }, cap, skip: 0, engine };
+    }
+    return { attack: { mode: "dictionary", candidates: [] }, patternConfig, cap, skip, engine };
+  }
+
+  if (mode === "clues") {
+    const raw = isRecord(args.clues) ? args.clues : {};
+    const strArr = (val: unknown): string[] =>
+      Array.isArray(val) ? val.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+    const bool = (val: unknown, fallback: boolean): boolean => (typeof val === "boolean" ? val : fallback);
+    const trailingRaw = typeof raw.trailingDigitsMax === "number" ? Math.max(0, Math.min(4, Math.floor(raw.trailingDigitsMax))) : 0;
+    const cluesConfig: SmartCluesConfig = {
+      words: strArr(raw.words),
+      dates: strArr(raw.dates),
+      numbers: strArr(raw.numbers),
+      caseVariants: bool(raw.caseVariants, DEFAULT_SMART_CLUES_CONFIG.caseVariants),
+      combineWithSeparators: bool(raw.combineWithSeparators, DEFAULT_SMART_CLUES_CONFIG.combineWithSeparators),
+      commonSuffixes: bool(raw.commonSuffixes, DEFAULT_SMART_CLUES_CONFIG.commonSuffixes),
+      trailingDigitsMax: trailingRaw as 0 | 1 | 2 | 3 | 4,
+      advancedVariants: bool(raw.advancedVariants, DEFAULT_SMART_CLUES_CONFIG.advancedVariants),
+    };
+    const generated = generateSmartClues(cluesConfig, MAX_INLINE_CANDIDATES);
+    let candidates = skip > 0 ? generated.candidates.slice(skip) : generated.candidates;
+    if (cap !== null) candidates = candidates.slice(0, cap);
+    if (!candidates.length) throw new Error("clues 智能联想未生成有效候选密码，请提供 words / dates / numbers。");
+    return { attack: { mode: "dictionary", candidates }, cap, skip: 0, engine };
+  }
+
   if (mode === "mask") {
     const mask = asString(args.mask);
     if (!mask || mask.length > 256) throw new Error("mask 攻击模式缺少有效 mask。");
@@ -340,7 +439,7 @@ function attackFromArgs(args: Record<string, unknown>): AttackRequest {
     if (custom1.length > 1024 || custom2.length > 1024 || custom3.length > 1024 || custom4.length > 1024) throw new Error("mask 自定义字符集过长。");
     const parsed = parseMask({ mask, custom1, custom2, custom3, custom4 });
     if (parsed.error) throw new Error(parsed.error);
-    return { attack: { mode, config: { mask, custom1, custom2, custom3, custom4 } }, cap, engine };
+    return { attack: { mode, config: { mask, custom1, custom2, custom3, custom4 } }, cap, skip, engine };
   }
   if (mode === "bruteforce") {
     const raw = isRecord(args.bruteforce) ? args.bruteforce : {};
@@ -349,20 +448,27 @@ function attackFromArgs(args: Record<string, unknown>): AttackRequest {
     const config = { digits: bool("digits", true), lower: bool("lower", true), upper: bool("upper", false), symbols: bool("symbols", false), customChars: typeof raw.customChars === "string" ? raw.customChars : "", minLength: num("minLength", 1), maxLength: num("maxLength", 4) };
     const estimate = estimateBruteForce(config);
     if (estimate.error) throw new Error(estimate.error);
-    return { attack: { mode, config }, cap, engine };
+    return { attack: { mode, config }, cap, skip, engine };
   }
   if (mode === "rules") {
     const words = boundedStrings(args.candidates, "candidates");
-    if (!words.length) throw new Error("rules 攻击模式需要 candidates 作为基础词。");
+    const wlPath = asString(args.wordlist_path);
+    if (wlPath) words.push(...(await readLocalWordlistFile(wlPath, context)));
+    const deduped = [...new Set(words)].slice(0, MAX_INLINE_CANDIDATES);
+    if (!deduped.length) throw new Error("rules 攻击模式需要 candidates 或 wordlist_path 作为基础词。");
     const raw = isRecord(args.rules) ? args.rules : {};
     const presets = new Set(["capitalize","upper","lower","reverse","duplicate","appendDigits","appendYears","appendSymbols","leet"]);
     const enabled = Array.isArray(raw.enabledRules) ? raw.enabledRules.filter((x): x is RulePresetId => typeof x === "string" && presets.has(x as RulePresetId)) : [...presets] as RulePresetId[];
     if (!enabled.length) throw new Error("rules 攻击模式至少需要启用一条规则。");
-    return { attack: { mode, baseWords: words, config: { enabledRules: enabled, includeOriginal: raw.includeOriginal !== false } }, cap, engine };
+    return { attack: { mode, baseWords: deduped, config: { enabledRules: enabled, includeOriginal: raw.includeOriginal !== false } }, cap, skip, engine };
   }
   if (mode !== "dictionary") throw new Error(`不支持的 attack_mode：${mode}`);
   let candidates: string[] = [];
   candidates.push(...boundedStrings(args.candidates, "candidates"));
+  const wlPath = asString(args.wordlist_path);
+  if (wlPath) {
+    candidates.push(...(await readLocalWordlistFile(wlPath, context)));
+  }
   if (Array.isArray(args.wordlist_ids)) {
     if (args.wordlist_ids.length > 32) throw new Error("wordlist_ids 数量过多。");
     for (const id of args.wordlist_ids) {
@@ -372,10 +478,12 @@ function attackFromArgs(args: Record<string, unknown>): AttackRequest {
     }
   }
   candidates = [...new Set(candidates)];
-  if (!candidates.length) throw new Error("dictionary 攻击模式需要 candidates 或 wordlist_ids。");
+  if (!candidates.length) throw new Error("dictionary 攻击模式需要 candidates、wordlist_ids 或 wordlist_path。");
+  if (skip > 0) candidates = candidates.slice(skip);
   if (candidates.length > MAX_INLINE_CANDIDATES) candidates = candidates.slice(0, MAX_INLINE_CANDIDATES);
   if (cap !== null) candidates = candidates.slice(0, cap);
-  return { attack: { mode, candidates }, cap, engine };
+  if (!candidates.length) throw new Error("skip 跳过范围超出了词表长度。");
+  return { attack: { mode, candidates }, cap, skip: 0, engine };
 }
 
 function pruneJobs(): void {
@@ -401,12 +509,20 @@ function cancellationWon(job: Job): boolean {
   return job.cancelRequested || job.status === "cancelled";
 }
 
-async function runJob(job: Job, target: ArchiveCrackTarget, attack: AttackSpec, cap: number | null, verify: typeof defaultVerifyCandidate): Promise<void> {
+async function runJob(
+  job: Job,
+  target: ArchiveCrackTarget,
+  request: AttackRequest,
+  verify: typeof defaultVerifyCandidate,
+): Promise<void> {
   let sinceYield = 0;
   try {
-    for (const candidate of iterateAttackCandidates(attack)) {
+    const iterator = request.patternConfig
+      ? iteratePatternCandidates(request.patternConfig, BigInt(request.skip))
+      : iterateAttackCandidates(request.attack, BigInt(request.skip));
+    for (const candidate of iterator) {
       if (cancellationWon(job)) { job.status = "cancelled"; finishJob(job); return; }
-      if (cap !== null && job.tried >= cap) { job.status = "exhausted"; finishJob(job); return; }
+      if (request.cap !== null && job.tried >= request.cap) { job.status = "exhausted"; finishJob(job); return; }
       const matched = await verify(target, candidate);
       if (cancellationWon(job)) { job.status = "cancelled"; finishJob(job); return; }
       if (matched) {
@@ -436,20 +552,24 @@ async function startCrack(args: unknown, context: McpServerContext): Promise<Rec
   if (active >= MAX_JOBS) throw new Error(`MCP 并发任务数已达 ${MAX_JOBS} 上限。`);
   const path = asString(args.file_path);
   if (!path) throw new Error("crack 缺少有效的 file_path。");
-  const request = attackFromArgs(args);
+  const request = await attackFromArgs(args, context);
+  const requestedSkip = skipOffset(args.skip);
   const id = `mcp-job-${nextJob++}`;
-  const job: Job = { id, engine: request.engine, status: "running", tried: 0, total: 0, startedAt: Date.now(), fileName: basename(path), cancelRequested: false, finished: false };
+  const job: Job = { id, engine: request.engine, status: "running", skip: requestedSkip, tried: 0, total: 0, startedAt: Date.now(), fileName: basename(path), cancelRequested: false, finished: false };
   jobs.set(id, job);
   try {
     const inspection = await inspectFileArchive(path, context);
     if (!inspection.crackable || !inspection.hash) throw new Error(inspection.unrecoverableReason ?? "该压缩包当前不可在本地碰撞。");
 
     if (request.engine === "cpu") {
-      const keyspace = estimateAttackKeyspace(request.attack);
-      const capped = request.cap === null ? keyspace : keyspace < BigInt(request.cap) ? keyspace : BigInt(request.cap);
+      const keyspace = request.patternConfig
+        ? estimatePatternKeyspace(request.patternConfig)
+        : estimateAttackKeyspace(request.attack);
+      const remaining = keyspace > BigInt(request.skip) ? keyspace - BigInt(request.skip) : 0n;
+      const capped = request.cap === null ? remaining : remaining < BigInt(request.cap) ? remaining : BigInt(request.cap);
       job.total = capped > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(capped);
-      void runJob(job, inspection.hash.target, request.attack, request.cap, context.verifyCandidate);
-      return { job_id: id, status: "running", total: job.total };
+      void runJob(job, inspection.hash.target, request, context.verifyCandidate);
+      return { job_id: id, status: "running", total: job.total, skip: requestedSkip };
     }
 
     if (!inspection.hash.hashcatExportable || !inspection.hash.hashString) {
@@ -475,6 +595,7 @@ async function startCrack(args: unknown, context: McpServerContext): Promise<Rec
         gpuAvailable: detection.gpuAvailable,
         detectedDevices: detection.devices,
         limit,
+        skip: request.skip > 0 ? request.skip : undefined,
         onProgress: (progress) => {
           job.tried = progress.tried;
           if (progress.total) job.total = progress.total;
@@ -489,7 +610,7 @@ async function startCrack(args: unknown, context: McpServerContext): Promise<Rec
         if (result.status === "error") job.errorMessage = result.errorMessage;
         finishJob(job);
       });
-      return { job_id: id, status: "running", total: job.total };
+      return { job_id: id, status: "running", total: job.total, skip: requestedSkip };
     }
 
     const started = await remoteRequest(context, "/api/jobs", {
@@ -501,12 +622,13 @@ async function startCrack(args: unknown, context: McpServerContext): Promise<Rec
         deviceMode,
         workloadProfile,
         limit,
+        ...(request.skip > 0 ? { skip: request.skip } : {}),
       },
     });
     const remoteJobId = asString(started.jobId);
     if (!remoteJobId) throw new Error("远程节点未返回有效的 jobId。");
     job.remoteJobId = remoteJobId;
-    return { job_id: id, status: "running", total: job.total };
+    return { job_id: id, status: "running", total: job.total, skip: requestedSkip };
   } catch (error) {
     jobs.delete(id);
     throw error;
@@ -524,6 +646,8 @@ async function jobResult(args: unknown, context: McpServerContext): Promise<Reco
   const elapsedMs = Date.now() - job.startedAt;
   return {
     job_id: job.id, status: job.status, tried: job.tried, total: job.total,
+    skip: job.skip,
+    next_skip: job.skip + job.tried,
     speed: elapsedMs > 0 ? job.tried / elapsedMs * 1000 : 0,
     elapsedMs,
     ...(job.password !== undefined ? { password: job.password } : {}),
@@ -559,13 +683,44 @@ async function cancelJob(args: unknown, context: McpServerContext): Promise<Reco
 }
 
 const crackProperties = {
-  file_path: { type: "string" },
-  engine: { type: "string", enum: [...ENGINES] },
+  file_path: { type: "string", description: "Path to the local ZIP/RAR5/7z archive" },
+  engine: { type: "string", enum: [...ENGINES], description: "Execution engine: cpu (default), gpu-local, or gpu-remote" },
   device_mode: { type: "string", enum: ["gpu", "auto", "cpu"] },
   workload_profile: { type: "integer", minimum: 1, maximum: 4 },
-  attack_mode: { type: "string", enum: ["dictionary", "mask", "bruteforce", "rules"] },
+  attack_mode: {
+    type: "string",
+    enum: ["dictionary", "mask", "bruteforce", "rules", "pattern", "clues"],
+    description:
+      "Attack mode. Use 'pattern' for arbitrary flexible combinations (e.g. 'abd12' or 'abd@' with optional suffixes via segments/patterns), 'clues' for human memory fragments (words+birthdays+numbers), 'bruteforce' (1-16 chars), 'dictionary', 'mask', or 'rules'.",
+  },
   candidates: { type: "array", items: { type: "string" }, maxItems: MAX_INLINE_CANDIDATES },
   wordlist_ids: { type: "array", items: { type: "string" }, maxItems: 32 },
+  wordlist_path: { type: "string", description: "Path to a local newline-separated .txt wordlist file inside allowedRoot" },
+  segments: {
+    type: "array",
+    description:
+      "Flexible Cartesian-product slots for attack_mode='pattern'. Each item can be: string literal ('abd'), string[] choices (['12','@','']), {literal, optional}, {choices, optional}, {mask:'?d?d', optional}, {range:[1990,2026], pad:4, optional}, or {chars:'0123456789', minLength:0, maxLength:3}.",
+  },
+  patterns: {
+    type: "array",
+    items: { type: "string" },
+    description:
+      "Inline brace/mask expressions for attack_mode='pattern', e.g. ['{abd,Abd,ABD}{12,@,}{,?d?d}', 'abc[0-9][0-9]']. Empty branch inside {} makes it optional.",
+  },
+  clues: {
+    type: "object",
+    description: "Smart memory-clue expansion for attack_mode='clues' (auto-expands birthdays, phones, separators, suffixes, and optional unknown trailing digits).",
+    properties: {
+      words: { type: "array", items: { type: "string" } },
+      dates: { type: "array", items: { type: "string" } },
+      numbers: { type: "array", items: { type: "string" } },
+      caseVariants: { type: "boolean" },
+      combineWithSeparators: { type: "boolean" },
+      commonSuffixes: { type: "boolean" },
+      trailingDigitsMax: { type: "integer", minimum: 0, maximum: 4 },
+      advancedVariants: { type: "boolean" },
+    },
+  },
   mask: { type: "string" },
   custom1: { type: "string" },
   custom2: { type: "string" },
@@ -575,7 +730,7 @@ const crackProperties = {
     type: "object",
     properties: {
       digits: { type: "boolean" }, lower: { type: "boolean" }, upper: { type: "boolean" }, symbols: { type: "boolean" },
-      customChars: { type: "string" }, minLength: { type: "integer", minimum: 1, maximum: 8 }, maxLength: { type: "integer", minimum: 1, maximum: 8 },
+      customChars: { type: "string" }, minLength: { type: "integer", minimum: 1, maximum: 16 }, maxLength: { type: "integer", minimum: 1, maximum: 16 },
     },
   },
   rules: {
@@ -585,12 +740,13 @@ const crackProperties = {
       includeOriginal: { type: "boolean" },
     },
   },
+  skip: { type: "integer", minimum: 0, description: "Resume offset: skip the first N candidates (pass previous job's next_skip to continue without repeating)." },
   max_attempts: { type: "integer", minimum: 1, maximum: MAX_INLINE_CANDIDATES },
 };
 
 const TOOLS = [
   { name: "extract_hash", description: "Inspect a local ZIP/RAR5/7z archive and extract its hashcat-compatible hash", inputSchema: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } },
-  { name: "crack", description: "Start a bounded archive password recovery job on the CPU sandbox, a local GPU (hashcat), or a remote GPU worker", inputSchema: { type: "object", properties: crackProperties, required: ["file_path"] } },
+  { name: "crack", description: "Start a bounded archive password recovery job on CPU, local GPU (hashcat), or remote GPU. Supports arbitrary flexible patterns (segments/brace expressions like '{abd,Abd}{12,@,}'), smart memory clues (words/birthdays/numbers), 1-16 char bruteforce, dictionary/wordlist_path, mask, rules, and checkpoint resume via skip.", inputSchema: { type: "object", properties: crackProperties, required: ["file_path"] } },
   { name: "get_job", description: "Get recovery job status and result", inputSchema: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] } },
   { name: "cancel_job", description: "Cancel a running recovery job", inputSchema: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] } },
   { name: "list_history", description: "List recent MCP recovery history", inputSchema: { type: "object", properties: {} } },
@@ -636,7 +792,7 @@ async function handleJsonRpc(value: unknown, context: McpServerContext): Promise
   try {
     switch (request.method) {
       case "initialize":
-        return response(request.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "naiwahashkey-mcp", version: "0.3.0" } });
+        return response(request.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "naiwahashkey-mcp", version: "0.4.0" } });
       case "notifications/initialized": return null;
       case "ping": return response(request.id, {});
       case "tools/list": return response(request.id, { tools: TOOLS });

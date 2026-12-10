@@ -875,3 +875,113 @@ export async function inspectZip(blob: Blob): Promise<ZipInspection> {
     await reader.close().catch(() => undefined);
   }
 }
+
+export interface ZipCryptoEntryRecord {
+  entryName: string;
+  compressionMethod: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  crc32: number;
+  checkByte: number;
+  usesModTimeCheck: boolean;
+  dosModTime: number;
+  dataOffset: number;
+}
+
+/**
+ * Lists metadata for all ZipCrypto-encrypted file entries in a ZIP archive
+ * so Known-Plaintext Attack can target any specific entry the user has plaintext for.
+ */
+export async function listZipCryptoEntries(blob: Blob): Promise<ZipCryptoEntryRecord[]> {
+  const reader = new ZipReader(new BlobReader(blob));
+  try {
+    const entries = await reader.getEntries();
+    const files = entries.filter((entry) => !entry.directory);
+    const out: ZipCryptoEntryRecord[] = [];
+    for (const entry of files) {
+      const ctx = await parseEntry(entry, blob);
+      if (ctx.kind === "zipCrypto" && ctx.target?.kind === "zipCrypto") {
+        out.push({
+          entryName: entry.filename,
+          compressionMethod: ctx.target.compressionMethod,
+          compressedSize: ctx.target.compressedSize,
+          uncompressedSize: ctx.target.uncompressedSize,
+          crc32: ctx.target.crc32,
+          checkByte: ctx.target.checkByte,
+          usesModTimeCheck: ctx.target.usesModTimeCheck,
+          dosModTime: ctx.target.dosModTime,
+          dataOffset: ctx.local.dataOffset,
+        });
+      }
+    }
+    return out;
+  } finally {
+    await reader.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Reads a full ZipCryptoCrackTarget for a specific entry name inside a ZIP archive.
+ */
+export async function loadZipCryptoTargetByName(
+  blob: Blob,
+  entryName: string,
+): Promise<Extract<ZipCrackTarget, { kind: "zipCrypto" }> | null> {
+  const reader = new ZipReader(new BlobReader(blob));
+  try {
+    const entries = await reader.getEntries();
+    const match = entries.find((e) => !e.directory && e.filename === entryName);
+    if (!match) return null;
+    const ctx = await parseEntry(match, blob);
+    if (ctx.kind !== "zipCrypto" || ctx.target?.kind !== "zipCrypto") return null;
+    const payload = await readEntryPayload(
+      blob,
+      ctx.local.dataOffset,
+      ctx.target.compressedSize,
+      match.filename,
+    );
+    return materializeZipCryptoTarget(match, ctx.target, payload);
+  } finally {
+    await reader.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Extracts raw compressed (or stored) stream bytes from an UNENCRYPTED ZIP archive
+ * to supply byte-exact known plaintext for Deflate-compressed ZipCrypto entries.
+ */
+export async function readUnencryptedZipRawEntry(
+  plainZipBlob: Blob,
+  preferredEntryName?: string,
+): Promise<{ entryName: string; compressionMethod: number; rawStream: Uint8Array; crc32: number } | null> {
+  const reader = new ZipReader(new BlobReader(plainZipBlob));
+  try {
+    const entries = await reader.getEntries();
+    const files = entries.filter((e) => !e.directory && !e.encrypted);
+    if (files.length === 0) return null;
+    const preferredBase = preferredEntryName?.split("/").pop()?.toLowerCase();
+    const chosen =
+      (preferredEntryName ? files.find((e) => e.filename === preferredEntryName) : undefined) ??
+      (preferredBase
+        ? files.find((e) => e.filename.split("/").pop()?.toLowerCase() === preferredBase)
+        : undefined) ??
+      files[0];
+    const local = await readLocalHeader(plainZipBlob, chosen.offset);
+    const compressedSize =
+      local.compressedSize > 0 ? local.compressedSize : chosen.compressedSize;
+    const rawStream = await readEntryPayload(
+      plainZipBlob,
+      local.dataOffset,
+      compressedSize,
+      chosen.filename,
+    );
+    return {
+      entryName: chosen.filename,
+      compressionMethod: local.compressionMethod,
+      rawStream,
+      crc32: (chosen.signature ?? local.crc32) >>> 0,
+    };
+  } finally {
+    await reader.close().catch(() => undefined);
+  }
+}

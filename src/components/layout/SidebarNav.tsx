@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { EngineKind, PageKey } from "../../core/types.ts";
+import type { EngineKind, PageKey, ThemeMode } from "../../core/types.ts";
 import { APP_VERSION, GITHUB_REPO_URL } from "../../core/updateCheck.ts";
 import type { UpdateCheckState } from "../../core/updateCheck.ts";
 import {
@@ -8,7 +8,9 @@ import {
   IconHistory,
   IconInfo,
   IconKey,
+  IconMoon,
   IconSliders,
+  IconSun,
 } from "../icons/Icons.tsx";
 
 interface SidebarNavProps {
@@ -21,6 +23,8 @@ interface SidebarNavProps {
   remoteConnected?: boolean;
   gpuAvailable?: boolean;
   updateState?: UpdateCheckState;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
 }
 
 const NAV_ITEMS: Array<{
@@ -28,11 +32,11 @@ const NAV_ITEMS: Array<{
   Icon: ComponentType<{ size?: number }>;
   label: string;
 }> = [
-  { key: "crack", Icon: IconKey, label: "破解" },
-  { key: "history", Icon: IconHistory, label: "历史" },
-  { key: "wordlists", Icon: IconBook, label: "词表" },
-  { key: "about", Icon: IconInfo, label: "关于" },
+  { key: "crack", Icon: IconKey, label: "找回密码" },
+  { key: "history", Icon: IconHistory, label: "历史记录" },
+  { key: "wordlists", Icon: IconBook, label: "密码词表" },
   { key: "settings", Icon: IconSliders, label: "设置" },
+  { key: "about", Icon: IconInfo, label: "关于" },
 ];
 
 export function SidebarNav({
@@ -45,6 +49,8 @@ export function SidebarNav({
   remoteConnected = false,
   gpuAvailable = false,
   updateState,
+  theme = "light",
+  onToggleTheme,
 }: SidebarNavProps) {
   const footerStatus =
     engineKind === "remote-hashcat" || remoteConnected
@@ -99,32 +105,48 @@ export function SidebarNav({
         })}
       </nav>
 
-      <div className="sidebar-footer">
-        <span className="offline-dot">{footerStatus}</span>
-        <div className="sidebar-footer-meta">
-          <a
-            href={GITHUB_REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="sidebar-github-link"
-            title="GitHub · Naiwa-Studio/NaiwaHashKey"
-            aria-label="访问 GitHub 仓库：Naiwa-Studio/NaiwaHashKey"
+      <div className="sidebar-bottom">
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="sidebar-theme-btn"
+            onClick={onToggleTheme}
+            aria-label={theme === "dark" ? "切换为浅色模式" : "切换为深灰模式"}
           >
-            <IconGithub size={15} />
-          </a>
-          {hasUpdate ? (
+            <span className="nav-icon" aria-hidden="true">
+              {theme === "dark" ? <IconSun size={15} /> : <IconMoon size={15} />}
+            </span>
+            <span>{theme === "dark" ? "切回浅色" : "深灰模式"}</span>
+          </button>
+        )}
+
+        <div className="sidebar-footer">
+          <span className="offline-dot">{footerStatus}</span>
+          <div className="sidebar-footer-meta">
             <a
-              href={updateState.releaseUrl}
+              href={GITHUB_REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="version-update-pill mono"
-              title={`发现新版本 v${updateState.latestVersion}，点击前往下载`}
+              className="sidebar-github-link"
+              title="GitHub · Naiwa-Studio/NaiwaHashKey"
+              aria-label="访问 GitHub 仓库：Naiwa-Studio/NaiwaHashKey"
             >
-              v{updateState.latestVersion}
+              <IconGithub size={15} />
             </a>
-          ) : (
-            <span className="mono version-text">v{APP_VERSION}</span>
-          )}
+            {hasUpdate ? (
+              <a
+                href={updateState.releaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="version-update-pill mono"
+                title={`发现新版本 v${updateState.latestVersion}，点击前往下载`}
+              >
+                v{updateState.latestVersion}
+              </a>
+            ) : (
+              <span className="mono version-text">v{APP_VERSION}</span>
+            )}
+          </div>
         </div>
       </div>
     </aside>

@@ -14,6 +14,7 @@ import { HistoryTable } from "./.generated/HistoryTable.js";
 import { SettingsPage } from "./.generated/SettingsPage.js";
 import { WordlistTable } from "./.generated/WordlistTable.js";
 import { DEFAULT_SETTINGS } from "../src/core/settings.ts";
+import { DEFAULT_SMART_CLUES_CONFIG, generateSmartClues } from "../src/core/smartClues.ts";
 import type { HistoryRecord, ZipInspection } from "../src/core/types.ts";
 
 const noop = () => undefined;
@@ -22,12 +23,11 @@ function html(element: ReactElement): string {
   return renderToStaticMarkup(element);
 }
 
-test("App crack page and sidebar render all five application pages in navigation", () => {
+test("App crack page and sidebar render all five application pages and Simple/Pro mode switcher", () => {
   const markup = html(createElement(App));
-  for (const label of ["破解", "历史", "词表", "关于", "设置"]) {
+  for (const label of ["找回密码", "历史记录", "密码词表", "设置", "关于", "普通模式", "专业模式"]) {
     assert.equal(markup.includes(label), true, label);
   }
-  assert.equal(markup.includes("仅在本地处理"), true);
   assert.equal(markup.includes('href="https://github.com/Naiwa-Studio/NaiwaHashKey"'), true);
 });
 
@@ -160,34 +160,40 @@ test("AboutSponsor renders the verbatim legal disclaimer and Apache-2.0 license"
   assert.equal(hrefs.has("https://ko-fi.com/naiwalol"), true);
 });
 
-test("SettingsPage renders theme, plaintext-history, clear-history, GPU defaults, remote SSH guide, update check, and version controls", () => {
+test("SettingsPage renders theme, plaintext-history, clear-history, GPU thermal controls, remote auto-SSH, update check, and version controls", () => {
   const markup = html(createElement(SettingsPage, {
-    settings: { ...DEFAULT_SETTINGS, theme: "dark", savePlaintextPassword: false },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      theme: "dark",
+      savePlaintextPassword: false,
+      remoteWorker: { ...DEFAULT_SETTINGS.remoteWorker, enabled: true },
+    },
     historyCount: 3,
     updateState: {
       status: "update-available",
-      currentVersion: "0.3.0",
-      latestVersion: "0.4.0",
-      releaseUrl: "https://github.com/Naiwa-Studio/NaiwaHashKey/releases/tag/v0.4.0",
-      releaseName: "v0.4.0",
+      currentVersion: "0.4.0",
+      latestVersion: "0.5.0",
+      releaseUrl: "https://github.com/Naiwa-Studio/NaiwaHashKey/releases/tag/v0.5.0",
+      releaseName: "v0.5.0",
       publishedAt: null,
     },
     onUpdateSettings: noop,
     onClearHistory: noop,
   }));
   for (const text of [
-    "远程 Linux GPU 节点",
-    "本地转发端口 / 地址",
-    "访问权限密钥（Token）",
-    "GPU 加速模式（默认 · -D 2）",
-    "remote-worker/install.sh",
-    "主题外观",
+    "界面外观",
+    "深灰",
+    "浅色",
     "保存找回的明文密码",
     "启动时检查更新",
-    "清空所有历史",
-    "界面语言",
-    "v0.3.0",
+    "清空历史记录",
+    "算力加速与温控",
+    "显卡高温保护上限",
+    "远程 GPU 加速",
+    "服务器 IP / 域名",
+    "连接远程 GPU",
     "v0.4.0",
+    "v0.5.0",
     "检查更新",
   ]) {
     assert.equal(markup.includes(text), true, text);
@@ -262,7 +268,7 @@ test("CrackRunner exhausted and error states render their key failure messaging"
     onResume: noop,
     onCancel: noop,
   }));
-  assert.equal(exhausted.includes("未在当前候选空间中找到密码"), true);
+  assert.equal(exhausted.includes("这轮未找到密码"), true);
 
   const error = html(createElement(CrackRunner, {
     status: "error",
@@ -276,25 +282,28 @@ test("CrackRunner exhausted and error states render their key failure messaging"
     onResume: noop,
     onCancel: noop,
   }));
-  assert.equal(error.includes("碰撞过程中发生错误"), true);
+  assert.equal(error.includes("运行中断"), true);
   assert.equal(error.includes("测试 worker 错误"), true);
 });
 
-test("v0.2 AttackModePanel, DropZone badges, HashInfoCard CLI export, and Settings MCP snippet render", () => {
+test("v0.4 AttackModePanel, DropZone badges, HashInfoCard CLI export, CrackRunner resume, and Settings MCP snippet render", () => {
+  const smartResult = generateSmartClues(DEFAULT_SMART_CLUES_CONFIG);
   const panel = html(createElement(AttackModePanel, {
-    mode: "mask", onModeChange: noop, dictionaryPanel: createElement("div"), dictionaryCount: 10,
+    uiTab: "mask", onTabChange: noop, dictionaryPanel: createElement("div"), dictionaryCount: 10,
+    dictionaryRulesEnabled: false, onDictionaryRulesEnabledChange: noop,
+    smartCluesConfig: DEFAULT_SMART_CLUES_CONFIG, smartCluesResult: smartResult, onSmartCluesChange: noop,
     maskConfig: { mask: "?d?d", custom1: "", custom2: "", custom3: "", custom4: "" }, maskKeyspace: 100n, maskError: null, maskPreview: ["00"], onMaskConfigChange: noop,
-    bruteConfig: { digits: true, lower: true, upper: false, symbols: false, customChars: "", minLength: 1, maxLength: 2 },
+    bruteConfig: { digits: true, lower: true, upper: false, symbols: false, customChars: "", minLength: 1, maxLength: 12 },
     bruteCharsetSize: 36, bruteKeyspace: 1332n, brutePreview: ["0"], onBruteConfigChange: noop,
     rulesConfig: { enabledRules: ["upper"], includeOriginal: true }, rulesEstimatedTotal: 2n, rulesPreviewRows: [], onRulesConfigChange: noop,
     activeKeyspaceLabel: "100",
   }));
-  for (const text of ["字典攻击", "掩码攻击", "暴力枚举", "规则攻击", "?d"]) assert.equal(panel.includes(text), true, text);
+  for (const text of ["暴力破解", "字典破解", "智能联想", "按格式猜测", "?d"]) assert.equal(panel.includes(text), true, text);
   const drop = html(createElement(DropZone, { selectedFile: { name: "x.7z", size: 1, encryptionLabel: "7z AES-256", archiveFormat: "7z" }, isInspecting: false, disabled: false, onSelectFile: noop }));
   assert.equal(drop.includes(".zip,.rar,.7z") || drop.includes("7Z"), true);
   const settings = html(createElement(SettingsPage, { engineKind: "browser", settings: { ...DEFAULT_SETTINGS }, historyCount: 0, onUpdateSettings: noop, onClearHistory: noop }));
   assert.equal(settings.includes("mcpServers"), true);
-  assert.equal(settings.includes("v0.3.0"), true);
+  assert.equal(settings.includes("v0.4.0"), true);
 
   const remoteRunner = html(createElement(CrackRunner, {
     status: "running",
@@ -318,7 +327,7 @@ test("v0.2 AttackModePanel, DropZone badges, HashInfoCard CLI export, and Settin
     onResume: noop,
     onCancel: noop,
   }));
-  assert.equal(remoteRunner.includes("远程 Linux GPU · NVIDIA RTX 4090"), true);
+  assert.equal(remoteRunner.includes("远程 GPU · NVIDIA RTX 4090"), true);
   assert.equal(remoteRunner.includes("NVIDIA RTX 4090 (98% · 64°C)"), true);
 });
 
@@ -330,8 +339,11 @@ function assertEveryAriaControlsIdExists(markup: string): void {
 }
 
 test("AttackModePanel and WordlistSourceTabs mount every tabpanel referenced by aria-controls", () => {
+  const smartResult = generateSmartClues(DEFAULT_SMART_CLUES_CONFIG);
   const attackPanel = html(createElement(AttackModePanel, {
-    mode: "dictionary", onModeChange: noop, dictionaryPanel: createElement("div"), dictionaryCount: 0,
+    uiTab: "bruteforce", onTabChange: noop, dictionaryPanel: createElement("div"), dictionaryCount: 0,
+    dictionaryRulesEnabled: false, onDictionaryRulesEnabledChange: noop,
+    smartCluesConfig: DEFAULT_SMART_CLUES_CONFIG, smartCluesResult: smartResult, onSmartCluesChange: noop,
     maskConfig: { mask: "?d", custom1: "", custom2: "", custom3: "", custom4: "" }, maskKeyspace: 10n, maskError: null, maskPreview: [], onMaskConfigChange: noop,
     bruteConfig: { digits: true, lower: false, upper: false, symbols: false, customChars: "", minLength: 1, maxLength: 1 },
     bruteCharsetSize: 10, bruteKeyspace: 10n, brutePreview: [], onBruteConfigChange: noop,
@@ -339,7 +351,7 @@ test("AttackModePanel and WordlistSourceTabs mount every tabpanel referenced by 
     activeKeyspaceLabel: "0",
   }));
   assertEveryAriaControlsIdExists(attackPanel);
-  for (const panelId of ["attack-panel-dictionary", "attack-panel-mask", "attack-panel-bruteforce", "attack-panel-rules"]) {
+  for (const panelId of ["attack-panel-bruteforce", "attack-panel-dictionary", "attack-panel-smart", "attack-panel-mask"]) {
     assert.equal(attackPanel.includes(`id="${panelId}"`), true, panelId);
   }
 

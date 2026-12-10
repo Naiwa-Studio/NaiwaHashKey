@@ -108,17 +108,16 @@ function decompress(target: SevenZipCrackTarget, packed: Uint8Array): Uint8Array
   throw new Error("不支持的 7z 内层压缩编码。");
 }
 
-export async function verifySevenZipCandidate(target: SevenZipCrackTarget, password: string): Promise<boolean> {
+export function verifySevenZipWithKey(target: SevenZipCrackTarget, key: Uint8Array): boolean {
   try {
+    if (key.length !== 32) return false;
     if (target.encryptedData.length === 0 || target.unpackedSize === 0 || target.uncompressedSize === 0) return false;
     if (target.crc32 === null && target.decryptedCrc32 == null) return false;
     if (target.encryptedData.length > SEVENZIP_VERIFY_MAX_ENCRYPTED_BYTES) return false;
     if (!validSubstreamGeometry(target)) return false;
     const prefixSize = folderUnpackedPrefixSize(target);
     if (prefixSize > SEVENZIP_VERIFY_MAX_OUTPUT_BYTES) return false;
-    if (target.numCyclesPower > 22 && target.numCyclesPower !== 63) return false;
     if (target.encryptedData.length % 16 !== 0 || target.unpackedSize > target.encryptedData.length) return false;
-    const key = sevenZipKey(password, target.salt, target.numCyclesPower);
     const decryptedPadded = decryptAes256CbcNoPadding(key, target.iv, target.encryptedData);
     const packed = decryptedPadded.subarray(0, target.unpackedSize);
     if (target.decryptedCrc32 != null && crc32(packed) !== target.decryptedCrc32 >>> 0) return false;
@@ -128,6 +127,23 @@ export async function verifySevenZipCandidate(target: SevenZipCrackTarget, passw
     if (target.crc32 !== null && crc32(plain.subarray(offset, offset + target.uncompressedSize)) !== target.crc32 >>> 0) return false;
     if (target.headerEncrypted && !validateDecryptedSevenZipHeader(plain)) return false;
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifySevenZipCandidate(target: SevenZipCrackTarget, password: string): Promise<boolean> {
+  try {
+    if (target.numCyclesPower > 22 && target.numCyclesPower !== 63) return false;
+    if (target.encryptedData.length === 0 || target.unpackedSize === 0 || target.uncompressedSize === 0) return false;
+    if (target.crc32 === null && target.decryptedCrc32 == null) return false;
+    if (target.encryptedData.length > SEVENZIP_VERIFY_MAX_ENCRYPTED_BYTES) return false;
+    if (!validSubstreamGeometry(target)) return false;
+    const prefixSize = folderUnpackedPrefixSize(target);
+    if (prefixSize > SEVENZIP_VERIFY_MAX_OUTPUT_BYTES) return false;
+    if (target.encryptedData.length % 16 !== 0 || target.unpackedSize > target.encryptedData.length) return false;
+    const key = sevenZipKey(password, target.salt, target.numCyclesPower);
+    return verifySevenZipWithKey(target, key);
   } catch {
     return false;
   }

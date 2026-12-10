@@ -22,17 +22,27 @@ import {
 } from "../src/core/wordlist.ts";
 import { installThrowingStorage } from "./helpers/mockStorage.ts";
 
-test("built-in wordlists are read-only, realistic, and include exactly Top 100", () => {
-  assert.equal(BUILTIN_WORDLISTS.length >= 3, true);
+test("built-in wordlists are read-only, realistic, include Top 100 and expanded public MIT libraries", () => {
+  assert.equal(BUILTIN_WORDLISTS.length >= 9, true);
+  const allUnique = new Set<string>();
   for (const list of BUILTIN_WORDLISTS) {
     assert.equal(list.readonly, true);
     assert.equal(list.count, list.entries.length);
     assert.equal(new Set(list.entries).size, list.entries.length);
+    for (const entry of list.entries) allUnique.add(entry);
   }
+  assert.equal(allUnique.size >= 90_000, true, `expected >= 90k unique built-in passwords, got ${allUnique.size}`);
   const top100 = BUILTIN_WORDLISTS.find((list) => list.id === "builtin-top100");
   assert.equal(top100?.entries.length, 100);
   assert.equal(top100?.entries.includes("123456"), true);
   assert.equal(top100?.entries.includes("password"), true);
+
+  const cn50k = BUILTIN_WORDLISTS.find((list) => list.id === "builtin-chinese-top50k");
+  assert.equal(cn50k?.entries.length, 50_000);
+  assert.equal(cn50k?.entries.includes("5201314"), true);
+
+  const ncsc50k = BUILTIN_WORDLISTS.find((list) => list.id === "builtin-ncsc-top50k");
+  assert.equal(ncsc50k?.entries.length, 50_000);
 });
 
 test("parseWordlistText strips BOM, handles CRLF, removes empty lines, preserves password characters", () => {

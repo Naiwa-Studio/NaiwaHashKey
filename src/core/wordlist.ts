@@ -1,6 +1,13 @@
 import type { ClueEstimate, ClueRuleOptions, WordlistRecord, WordlistSourceType } from "./types.ts";
 import { readStorageJson, removeStorageValueResult, writeStorageJsonResult } from "./storage.ts";
 import type { StorageOperationResult } from "./storage.ts";
+import { RECENT_NETDISK_ENTRIES } from "./wordlists/recentNetdisk.ts";
+import { CHINESE_TOP_10K_ENTRIES, CHINESE_TOP_50K_ENTRIES } from "./wordlists/chinesePublic.ts";
+import {
+  GLOBAL_TOP_10K_ENTRIES,
+  NCSC_TOP_50K_ENTRIES,
+  PROBABLE_TOP_12K_ENTRIES,
+} from "./wordlists/globalPublic.ts";
 
 export const CLUE_WARNING_THRESHOLD = 20_000;
 export const CLUE_HARD_CAP = 100_000;
@@ -168,6 +175,66 @@ export const BUILTIN_WORDLISTS: readonly BuiltinWordlist[] = [
       "q1w2e3", "q1w2e3r4", "zaq12wsx", "xsw23edc", "147258369", "12345678910", "112233", "121212",
       "12344321", "1314520", "7758521", "888888",
     ],
+  },
+  {
+    id: "builtin-netdisk-recent",
+    name: "2023–2026 热点弱口令 & 网盘解压码",
+    source: "builtin",
+    count: RECENT_NETDISK_ENTRIES.length,
+    createdAt: 0,
+    readonly: true,
+    description: "近年公开高频弱口令（SecLists 2023–2025）与常见中文网盘解压码、键盘走位",
+    entries: RECENT_NETDISK_ENTRIES,
+  },
+  {
+    id: "builtin-chinese-top10k",
+    name: "中文高频密码 Top 10,000（公开库）",
+    source: "builtin",
+    count: CHINESE_TOP_10K_ENTRIES.length,
+    createdAt: 0,
+    readonly: true,
+    description: "SecLists MIT 公开中文高频密码前 1 万条，覆盖拼音、QQ/数字习惯与常见中文密码",
+    entries: CHINESE_TOP_10K_ENTRIES,
+  },
+  {
+    id: "builtin-global-top10k",
+    name: "全球高频弱口令 Top 10,000（公开库）",
+    source: "builtin",
+    count: GLOBAL_TOP_10K_ENTRIES.length,
+    createdAt: 0,
+    readonly: true,
+    description: "合并 SecLists MIT Xato 10M 与 10k-most-common 公开库，全球最高频弱口令",
+    entries: GLOBAL_TOP_10K_ENTRIES,
+  },
+  {
+    id: "builtin-probable-top12k",
+    name: "高概率真实密码 Top 12,000（Probable-v2）",
+    source: "builtin",
+    count: PROBABLE_TOP_12K_ENTRIES.length,
+    createdAt: 0,
+    readonly: true,
+    description: "SecLists MIT Probable-v2 高概率真实密码分布榜单，适合英文与复合弱口令",
+    entries: PROBABLE_TOP_12K_ENTRIES,
+  },
+  {
+    id: "builtin-chinese-top50k",
+    name: "中文扩展高频库 Top 50,000（公开库）",
+    source: "builtin",
+    count: CHINESE_TOP_50K_ENTRIES.length,
+    createdAt: 0,
+    readonly: true,
+    description: "SecLists MIT 公开中文高频密码前 5 万条，适合中度深度字典排查",
+    entries: CHINESE_TOP_50K_ENTRIES,
+  },
+  {
+    id: "builtin-ncsc-top50k",
+    name: "英国 NCSC 公开弱口令 Top 50,000",
+    source: "builtin",
+    count: NCSC_TOP_50K_ENTRIES.length,
+    createdAt: 0,
+    readonly: true,
+    description: "英国国家网络安全中心（NCSC）公开 Top 5 万条真实泄露弱口令（SecLists MIT）",
+    entries: NCSC_TOP_50K_ENTRIES,
   },
   {
     id: "builtin-numbers-birthdays",

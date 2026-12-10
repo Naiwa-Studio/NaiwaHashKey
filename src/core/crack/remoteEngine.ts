@@ -506,6 +506,10 @@ export class RemoteHashcatEngine implements RecoveryEngine {
           attack: options.attack,
           deviceMode,
           workloadProfile,
+          ...(options.hwmonTempAbort !== undefined ? { hwmonTempAbort: options.hwmonTempAbort } : {}),
+          ...(options.skip && options.skip > 0 ? { skip: Math.floor(options.skip) } : {}),
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+          ...(options.restoreSession ? { restoreSession: true } : {}),
         }),
         signal: controller.signal,
       });

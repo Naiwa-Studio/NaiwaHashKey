@@ -230,10 +230,10 @@ export function buildBruteMask(config: BruteForceConfig): { customCharset: strin
     !Number.isInteger(config.minLength) ||
     !Number.isInteger(config.maxLength) ||
     config.minLength < 1 ||
-    config.maxLength > 8 ||
+    config.maxLength > 16 ||
     config.minLength > config.maxLength
   ) {
-    throw new Error("暴力枚举长度需满足 1 ≤ 最小长度 ≤ 最大长度 ≤ 8。");
+    throw new Error("暴力枚举长度需满足 1 ≤ 最小长度 ≤ 最大长度 ≤ 16。");
   }
   const standard: Array<[boolean, string, string]> = [
     [Boolean(config.digits), "?d", "0123456789"],
@@ -281,6 +281,14 @@ export interface BuildRemoteHashcatArgsOptions {
   gpuAvailable: boolean;
   /** Hard server-side cap on the number of candidates hashcat will try (`--limit`). */
   limit?: number;
+  /** Skip the first N keyspace units (`--skip`) when resuming without a session file. */
+  skip?: number;
+  /** Optional persistent session identifier (`--session`). */
+  sessionId?: string;
+  /** Optional explicit restore file path (`--restore-file-path`). */
+  restoreFilePath?: string;
+  /** GPU temperature abort limit in °C (default 95; 0 = --hwmon-disable). */
+  hwmonTempAbort?: number;
 }
 
 export function buildRemoteHashcatArgs(options: BuildRemoteHashcatArgsOptions): string[] {
@@ -295,6 +303,10 @@ export function buildRemoteHashcatArgs(options: BuildRemoteHashcatArgsOptions): 
     workloadProfile,
     gpuAvailable,
     limit,
+    skip,
+    sessionId,
+    restoreFilePath,
+    hwmonTempAbort,
   } = options;
 
   if (!Number.isInteger(hashcatMode) || hashcatMode <= 0) {
@@ -312,6 +324,26 @@ export function buildRemoteHashcatArgs(options: BuildRemoteHashcatArgsOptions): 
     "--outfile-format", "2",
     "-w", String(workloadProfile),
   ];
+
+  if (hwmonTempAbort === 0) {
+    args.push("--hwmon-disable");
+  } else if (typeof hwmonTempAbort === "number" && Number.isInteger(hwmonTempAbort) && hwmonTempAbort >= 60 && hwmonTempAbort <= 110) {
+    args.push(`--hwmon-temp-abort=${hwmonTempAbort}`);
+  }
+
+  if (sessionId) {
+    args.push("--session", sessionId);
+  }
+  if (restoreFilePath) {
+    args.push("--restore-file-path", restoreFilePath);
+  }
+
+  if (skip !== undefined && skip > 0) {
+    if (!Number.isInteger(skip) || skip < 0) {
+      throw new Error("skip 必须为非负整数。");
+    }
+    args.push("--skip", String(skip));
+  }
 
   if (limit !== undefined) {
     if (!Number.isInteger(limit) || limit <= 0) {
@@ -496,6 +528,14 @@ export interface HashcatRunOptions {
   detectedDevices: HashcatDeviceInfo[];
   /** Hard server-side cap on the number of candidates hashcat will try (`--limit`). */
   limit?: number;
+  /** Skip the first N keyspace units (`--skip`) when resuming. */
+  skip?: number;
+  /** Persistent session ID for Hashcat native `--session` / `--restore` checkpointing. */
+  sessionId?: string;
+  /** When true and the session's `.restore` file exists, restore from it directly. */
+  restoreSession?: boolean;
+  /** GPU temperature abort limit in °C (default 95; 0 = --hwmon-disable). */
+  hwmonTempAbort?: number;
   onProgress?: (progress: CrackProgress) => void;
 }
 
@@ -517,16 +557,46 @@ export interface HashcatRunHandle {
  * MCP gpu-local/gpu-remote tools so the spawn/parse/cleanup logic only exists once.
  */
 export function runHashcatJob(opts: HashcatRunOptions): HashcatRunHandle {
-  const { hashcatBin, hashString, hashcatMode, attack, deviceMode, workloadProfile, gpuAvailable, detectedDevices, limit, onProgress } = opts;
+  const {
+    hashcatBin,
+    hashString,
+    hashcatMode,
+    attack,
+    deviceMode,
+    workloadProfile,
+    gpuAvailable,
+    detectedDevices,
+    limit,
+    skip,
+    sessionId,
+    restoreSession,
+    hwmonTempAbort,
+    onProgress,
+  } = opts;
 
   if (typeof hashString !== "string" || hashString.trim().length === 0 || hashString.includes("\n") || hashString.includes("\r")) {
     throw new Error("hashString 必须为非空单行字符串。");
   }
 
-  const tempDir = createPrivateTempDir();
+  const validSessionId =
+    typeof sessionId === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(sessionId) ? sessionId : undefined;
+  let tempDir: string;
+  if (validSessionId) {
+    tempDir = path.join(os.tmpdir(), "naiwahashkey-sessions", validSessionId);
+    mkdirSync(tempDir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(tempDir, 0o700);
+    } catch {
+      // Ignore on unsupported platforms
+    }
+  } else {
+    tempDir = createPrivateTempDir();
+  }
+
   let tempDirRemoved = false;
-  const cleanupTempDir = () => {
+  const cleanupTempDir = (force = false) => {
     if (tempDirRemoved) return;
+    if (validSessionId && !force) return;
     tempDirRemoved = true;
     safeRemoveDir(tempDir);
   };
@@ -535,31 +605,58 @@ export function runHashcatJob(opts: HashcatRunOptions): HashcatRunHandle {
   const wordlistFile = path.join(tempDir, "candidates.txt");
   const ruleFile = path.join(tempDir, "naiwahashkey.rule");
   const outFile = path.join(tempDir, "recovered.txt");
+  const restoreFilePath = validSessionId ? path.join(tempDir, `${validSessionId}.restore`) : undefined;
+
+  const canRestoreExisting = Boolean(validSessionId && restoreSession && restoreFilePath && existsSync(restoreFilePath));
 
   let args: string[];
   try {
-    writePrivateFile(hashFile, `${hashString.trim()}\n`);
-    if (attack.mode === "dictionary") {
-      writeCandidateLines(wordlistFile, attack.candidates);
-    } else if (attack.mode === "rules") {
-      writeCandidateLines(wordlistFile, attack.baseWords);
-      const rules = hashcatRuleLines(attack.config);
-      writePrivateFile(ruleFile, `${rules.join("\n")}\n`);
+    if (canRestoreExisting && restoreFilePath && validSessionId) {
+      args = [
+        "--session", validSessionId,
+        "--restore",
+        "--restore-file-path", restoreFilePath,
+        "--status", "--status-json", "--quiet",
+      ];
+    } else {
+      if (validSessionId) {
+        for (const f of [hashFile, wordlistFile, ruleFile, outFile, restoreFilePath].filter(Boolean) as string[]) {
+          if (existsSync(f)) {
+            try {
+              rmSync(f, { force: true });
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      }
+      writePrivateFile(hashFile, `${hashString.trim()}\n`);
+      if (attack.mode === "dictionary") {
+        writeCandidateLines(wordlistFile, attack.candidates);
+      } else if (attack.mode === "rules") {
+        writeCandidateLines(wordlistFile, attack.baseWords);
+        const rules = hashcatRuleLines(attack.config);
+        writePrivateFile(ruleFile, `${rules.join("\n")}\n`);
+      }
+      args = buildRemoteHashcatArgs({
+        hashFile,
+        outFile,
+        wordlistFile,
+        ruleFile,
+        hashcatMode,
+        attack,
+        deviceMode,
+        workloadProfile,
+        gpuAvailable,
+        limit,
+        skip: skip && skip > 0 ? skip : undefined,
+        sessionId: validSessionId,
+        restoreFilePath,
+        hwmonTempAbort,
+      });
     }
-    args = buildRemoteHashcatArgs({
-      hashFile,
-      outFile,
-      wordlistFile,
-      ruleFile,
-      hashcatMode,
-      attack,
-      deviceMode,
-      workloadProfile,
-      gpuAvailable,
-      limit,
-    });
   } catch (validationError) {
-    cleanupTempDir();
+    cleanupTempDir(true);
     throw validationError;
   }
 
@@ -567,7 +664,7 @@ export function runHashcatJob(opts: HashcatRunOptions): HashcatRunHandle {
   try {
     child = spawn(hashcatBin, args, { stdio: ["pipe", "pipe", "pipe"] });
   } catch (spawnErr) {
-    cleanupTempDir();
+    cleanupTempDir(true);
     throw spawnErr;
   }
 
@@ -583,7 +680,10 @@ export function runHashcatJob(opts: HashcatRunOptions): HashcatRunHandle {
   const settle = (result: CrackResult) => {
     if (settled) return;
     settled = true;
-    cleanupTempDir();
+    // Keep session files on cancel or thermal/runtime abort with progress so user can resume;
+    // clean them up once the run finishes (found / exhausted) or failed before making progress.
+    const preserveSession = result.status === "cancelled" || (result.status === "error" && result.tried > 0);
+    cleanupTempDir(!preserveSession);
     resolveResult(result);
   };
 
@@ -674,9 +774,12 @@ export function runHashcatJob(opts: HashcatRunOptions): HashcatRunHandle {
     } else if (code === 0 || code === 1) {
       settle({ status: "exhausted", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed });
     } else {
-      const detail =
-        stderrLines.length > 0
-          ? stderrLines.join("；")
+      const meaningfulStderr = stderrLines.filter((l) => !l.includes("nvmlDeviceGetFanSpeed(): Not Supported"));
+      const joined = meaningfulStderr.join("；");
+      const detail = joined.includes("Temperature limit on GPU")
+        ? "显卡温度达到保护阈值，已自动停止并保存当前进度。请在「设置 → 算力加速」中调低性能档位（如改为省电/均衡）或调高温度保护上限后再点「继续上次进度」。"
+        : joined.length > 0
+          ? joined
           : `hashcat 异常退出（code=${String(code)}, signal=${String(signal)}）。`;
       settle({ status: "error", tried: progress.tried, total: progress.total, elapsedMs, avgSpeed: 0, errorMessage: detail });
     }
@@ -688,10 +791,29 @@ export function runHashcatJob(opts: HashcatRunOptions): HashcatRunHandle {
       if (settled) return;
       cancelled = true;
       if (!child.killed) {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore
+        if (validSessionId && !child.stdin.destroyed) {
+          // Ask Hashcat to quit cleanly and flush its `.restore` checkpoint before falling back to SIGKILL.
+          try {
+            child.stdin.write("q");
+          } catch {
+            // Ignore write errors
+          }
+          const killTimer = setTimeout(() => {
+            if (!child.killed) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // Ignore
+              }
+            }
+          }, 400);
+          killTimer.unref?.();
+        } else {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Ignore
+          }
         }
       }
       const elapsedMs = Date.now() - startedAt;

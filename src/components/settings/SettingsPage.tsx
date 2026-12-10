@@ -6,10 +6,13 @@ import type {
   HashcatDeviceMode,
   HashcatWorkloadProfile,
   LocalHashcatStatus,
+  RemoteSshAuthType,
   RemoteWorkerState,
   RemoteWorkerVitals,
   ThemeMode,
 } from "../../core/types.ts";
+import { DEFAULT_REMOTE_SSH_CONFIG } from "../../core/settings.ts";
+import { parseSshQuickInput } from "../../core/crack/sshClient.ts";
 import { APP_VERSION } from "../../core/updateCheck.ts";
 import type { UpdateCheckState } from "../../core/updateCheck.ts";
 import {
@@ -23,11 +26,6 @@ import {
 import { PageShell } from "../layout/PageShell.tsx";
 import { RemoteVitalsRings } from "./RemoteVitalsRings.tsx";
 
-function isMacPlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
-}
-
 interface SettingsPageProps {
   settings: AppSettings;
   historyCount: number;
@@ -35,10 +33,13 @@ interface SettingsPageProps {
   localStatus?: LocalHashcatStatus | null;
   remoteState?: RemoteWorkerState;
   remoteVitals?: RemoteWorkerVitals | null;
+  sshPassword?: string;
+  onSshPasswordChange?: (value: string) => void;
   updateState?: UpdateCheckState;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onClearHistory: () => void;
   onTestRemoteConnection?: () => void;
+  onDisconnectRemote?: () => void;
   onRefreshLocalGpu?: () => void;
   onCheckUpdates?: () => void;
 }
@@ -46,9 +47,8 @@ interface SettingsPageProps {
 const MCP_SNIPPET = `{
   "mcpServers": {
     "naiwahashkey": {
-      "command": "npm",
-      "args": ["run", "mcp", "--silent"],
-      "cwd": "<path-to-naiwahashkey>"
+      "command": "npx",
+      "args": ["-y", "naiwahashkey-mcp"]
     }
   }
 }`;
@@ -61,13 +61,6 @@ const DEFAULT_REMOTE_STATE: RemoteWorkerState = {
   lastCheckedAt: null,
 };
 
-function extractPortFromEndpoint(endpoint: string): string {
-  const trimmed = endpoint.trim();
-  if (/^\d{1,5}$/.test(trimmed)) return trimmed;
-  const match = trimmed.match(/:(\d{1,5})(?:\/|$)/);
-  return match ? match[1] : "8787";
-}
-
 export function SettingsPage({
   settings,
   historyCount,
@@ -75,24 +68,24 @@ export function SettingsPage({
   localStatus = null,
   remoteState = DEFAULT_REMOTE_STATE,
   remoteVitals = null,
+  sshPassword = "",
+  onSshPasswordChange,
   updateState = { status: "idle", currentVersion: APP_VERSION },
   onUpdateSettings,
   onClearHistory,
   onTestRemoteConnection,
+  onDisconnectRemote,
   onRefreshLocalGpu,
   onCheckUpdates,
 }: SettingsPageProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [showToken, setShowToken] = useState(false);
-  const [sshTarget, setSshTarget] = useState("root@your-gpu-server");
-  const [sshPort, setSshPort] = useState("22");
 
-  const forwardPort = extractPortFromEndpoint(settings.remoteWorker.endpoint);
-  const cleanSshPort = /^\d{1,5}$/.test(sshPort.trim()) ? sshPort.trim() : "22";
-  const cleanSshTarget = sshTarget.trim() || "root@your-gpu-server";
-  const cloudStartCmd = `curl -fsSL https://raw.githubusercontent.com/Naiwa-Studio/NaiwaHashKey/main/remote-worker/install.sh | bash -s -- --port ${forwardPort}`;
-  const sshTunnelCmd = `ssh -N -L ${forwardPort}:127.0.0.1:${forwardPort} -p ${cleanSshPort} ${cleanSshTarget}`;
+  const ssh = settings.remoteWorker.ssh ?? DEFAULT_REMOTE_SSH_CONFIG;
+  const connMode = settings.remoteWorker.connectionMode ?? "ssh";
+  const hwmonTempAbort = settings.compute.hwmonTempAbort ?? 95;
 
   function setTheme(theme: ThemeMode) {
     onUpdateSettings({ theme });
@@ -114,6 +107,28 @@ export function SettingsPage({
         ...patch,
       },
     });
+  }
+
+  function patchSsh(patch: Partial<NonNullable<AppSettings["remoteWorker"]["ssh"]>>) {
+    patchRemote({
+      ssh: {
+        ...ssh,
+        ...patch,
+      },
+    });
+  }
+
+  function handleHostInput(raw: string) {
+    const parsed = parseSshQuickInput(raw);
+    if (parsed) {
+      patchSsh({
+        host: parsed.host ?? ssh.host,
+        ...(parsed.port ? { port: parsed.port } : {}),
+        ...(parsed.username ? { username: parsed.username } : {}),
+      });
+      return;
+    }
+    patchSsh({ host: raw });
   }
 
   async function copyText(key: string, text: string) {
@@ -140,346 +155,18 @@ export function SettingsPage({
         ? { label: "连接中…", tone: "tone-brand" }
         : remoteState.status === "error"
           ? { label: "连接失败", tone: "tone-danger" }
-          : { label: "待连接", tone: "tone-warning" };
+          : { label: "未连接", tone: "tone-warning" };
 
   return (
     <PageShell id="settings-title" title="设置" narrow>
-      <section className="content-card">
-        <div className="section-header" style={{ marginBottom: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <h3 style={{ marginBottom: 0 }}>远程 Linux GPU 节点</h3>
-            <span className={`pill ${remoteStatusPill.tone}`}>{remoteStatusPill.label}</span>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            className="toggle-switch"
-            aria-checked={settings.remoteWorker.enabled}
-            aria-label="启用远程 Linux GPU 节点"
-            onClick={() => patchRemote({ enabled: !settings.remoteWorker.enabled })}
-          >
-            <span className="toggle-thumb" />
-          </button>
-        </div>
-        <p style={{ marginBottom: 0, fontSize: 13 }}>
-          在云端 GPU 机器启动算力端并做 SSH 端口转发，本地填端口和 Token 即可连接；仅发送哈希字符串，原文件留在本地。
-        </p>
-
-        <div className="remote-form-grid">
-          <div className="form-field">
-            <label htmlFor="remote-endpoint">本地转发端口 / 地址</label>
-            <input
-              id="remote-endpoint"
-              type="text"
-              className="text-input mono"
-              value={settings.remoteWorker.endpoint}
-              placeholder="127.0.0.1:8787 或 8787"
-              onChange={(event) => patchRemote({ endpoint: event.target.value })}
-            />
-          </div>
-
-          <div className="form-field">
-            <label htmlFor="remote-token">访问权限密钥（Token）</label>
-            <div className="token-input-row">
-              <input
-                id="remote-token"
-                type={showToken ? "text" : "password"}
-                className="text-input mono"
-                value={settings.remoteWorker.token}
-                placeholder="粘贴云端输出的 nwk_... 密钥"
-                autoComplete="off"
-                onChange={(event) => patchRemote({ token: event.target.value })}
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-icon"
-                aria-label={showToken ? "隐藏密钥" : "显示密钥"}
-                title={showToken ? "隐藏密钥" : "显示密钥"}
-                onClick={() => setShowToken((prev) => !prev)}
-              >
-                {showToken ? <IconEyeOff size={14} /> : <IconEye size={14} />}
-              </button>
-              {settings.remoteWorker.token && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => patchRemote({ token: "" })}
-                >
-                  清空
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="remote-options-row">
-          <div className="inline-checks">
-            <label className="inline-check">
-              <input
-                type="checkbox"
-                checked={settings.remoteWorker.autoConnect}
-                onChange={(event) => patchRemote({ autoConnect: event.target.checked })}
-              />
-              <span>启动自动连接</span>
-            </label>
-            <label className="inline-check">
-              <input
-                type="checkbox"
-                checked={settings.remoteWorker.rememberToken}
-                onChange={(event) => patchRemote({ rememberToken: event.target.checked })}
-              />
-              <span>本地记住密钥</span>
-            </label>
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={remoteState.status === "connecting"}
-            onClick={() => {
-              if (!settings.remoteWorker.enabled) patchRemote({ enabled: true });
-              onTestRemoteConnection?.();
-            }}
-          >
-            {remoteState.status === "connecting" ? "连接中…" : "连接测试"}
-          </button>
-        </div>
-
-        {remoteState.status === "connected" && remoteState.health && (
-          <div className="remote-status-box">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-              <strong style={{ fontSize: 13 }}>
-                已连接：{remoteState.normalizedUrl ?? settings.remoteWorker.endpoint}
-              </strong>
-              <span className={`pill ${remoteState.health.hashcatAvailable ? (remoteState.health.gpuAvailable ? "tone-success" : "tone-warning") : "tone-danger"}`}>
-                {!remoteState.health.hashcatAvailable
-                  ? "缺少 Hashcat"
-                  : remoteState.health.gpuAvailable
-                    ? "GPU 就绪"
-                    : "仅 CPU"}
-              </span>
-            </div>
-            <div className="remote-status-meta">
-              <span>Hashcat {remoteState.health.hashcatVersion ?? "可用"}</span>
-              <span>{remoteState.health.defaultDeviceMode.toUpperCase()} · -w {remoteState.health.defaultWorkloadProfile}</span>
-              {remoteState.health.latencyMs !== undefined && <span>{remoteState.health.latencyMs}ms</span>}
-            </div>
-            {remoteState.health.devices.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 2 }}>
-                {remoteState.health.devices.map((dev) => (
-                  <span key={`${dev.type}-${dev.id}-${dev.name}`} className="gpu-device-chip">
-                    #{dev.id} [{dev.type.toUpperCase()}] {dev.name}
-                  </span>
-                ))}
-              </div>
-            )}
-            <RemoteVitalsRings vitals={remoteVitals} />
-          </div>
-        )}
-
-        {remoteState.status === "error" && remoteState.errorMessage && (
-          <div className="notice error-notice" role="alert" style={{ marginTop: 12 }}>
-            <strong>连接失败</strong>
-            <p>{remoteState.errorMessage}</p>
-          </div>
-        )}
-
-        <details className="ssh-guide-details" open={!remoteState.health}>
-          <summary>
-            <span>云端启动与 SSH 转发命令</span>
-            <span className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>-D 2 -w 3</span>
-          </summary>
-          <div className="ssh-guide-body">
-            <div>
-              <p className="guide-step-label">1. 在 Linux GPU 服务器启动</p>
-              <div className="cmd-row">
-                <code>{cloudStartCmd}</code>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void copyText("cloud-start", cloudStartCmd)}
-                >
-                  {copiedKey === "cloud-start" ? "已复制" : "复制"}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <p className="guide-step-label">2. 在本机终端建立 SSH 转发</p>
-              <div className="ssh-helper-grid" style={{ marginBottom: 8 }}>
-                <input
-                  type="text"
-                  className="text-input mono"
-                  value={sshTarget}
-                  aria-label="SSH 服务器地址"
-                  placeholder="root@your-gpu-server"
-                  onChange={(event) => setSshTarget(event.target.value)}
-                />
-                <input
-                  type="text"
-                  className="text-input mono"
-                  value={sshPort}
-                  aria-label="SSH 端口"
-                  placeholder="22"
-                  onChange={(event) => setSshPort(event.target.value)}
-                />
-                <input
-                  type="text"
-                  className="text-input mono"
-                  value={forwardPort}
-                  aria-label="映射端口"
-                  readOnly
-                />
-              </div>
-              <div className="cmd-row">
-                <code>{sshTunnelCmd}</code>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void copyText("ssh-tunnel", sshTunnelCmd)}
-                >
-                  {copiedKey === "ssh-tunnel" ? "已复制" : "复制"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </details>
-      </section>
-
-      <section className="content-card">
-        <div className="section-header" style={{ marginBottom: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <h3 style={{ marginBottom: 0 }}>GPU 与算力引擎</h3>
-            <span className="pill tone-muted">
-              {engineKind === "remote-hashcat"
-                ? "远程 GPU"
-                : engineKind === "tauri-hashcat"
-                  ? localStatus?.gpuAvailable
-                    ? "本机 GPU"
-                    : "本机 Hashcat"
-                  : "浏览器离线"}
-            </span>
-          </div>
-          {onRefreshLocalGpu && (
-            <button type="button" className="btn btn-sm" onClick={onRefreshLocalGpu}>
-              <IconRefresh size={13} />
-              检测本机 GPU
-            </button>
-          )}
-        </div>
-        <p style={{ marginBottom: 0, fontSize: 13 }}>
-          桌面端自动识别内置或系统 PATH 中的 Hashcat，默认 GPU 模式（<span className="mono">-D 2 -w 3</span>）。
-        </p>
-
-        <div className="compute-controls-grid">
-          <div className="form-field">
-            <label htmlFor="engine-preference">算力偏好</label>
-            <select
-              id="engine-preference"
-              className="text-input"
-              value={settings.compute.enginePreference}
-              onChange={(event) =>
-                patchCompute({ enginePreference: event.target.value as EnginePreference })
-              }
-            >
-              <option value="auto">自动（远程 GPU → 本机 → 浏览器）</option>
-              <option value="remote-hashcat">优先远程 Linux GPU</option>
-              <option value="tauri-hashcat">优先本机 Hashcat</option>
-              <option value="browser">仅浏览器离线</option>
-            </select>
-          </div>
-
-          <div className="form-field">
-            <label htmlFor="device-mode">设备模式</label>
-            <select
-              id="device-mode"
-              className="text-input"
-              value={settings.compute.deviceMode}
-              onChange={(event) =>
-                patchCompute({ deviceMode: event.target.value as HashcatDeviceMode })
-              }
-            >
-              <option value="gpu">GPU 加速模式（默认 · -D 2）</option>
-              <option value="auto">自动（无显卡回退 CPU）</option>
-              <option value="cpu">仅 CPU（-D 1）</option>
-            </select>
-          </div>
-
-          <div className="form-field">
-            <label htmlFor="workload-profile">负载档位</label>
-            <select
-              id="workload-profile"
-              className="text-input"
-              value={String(settings.compute.workloadProfile)}
-              onChange={(event) =>
-                patchCompute({
-                  workloadProfile: Number(event.target.value) as HashcatWorkloadProfile,
-                })
-              }
-            >
-              <option value="1">1 · 低负载</option>
-              <option value="2">2 · 均衡</option>
-              <option value="3">3 · 高性能（默认）</option>
-              <option value="4">4 · 极限</option>
-            </select>
-          </div>
-        </div>
-
-        {localStatus && localStatus.available && (
-          <div className="remote-status-box" style={{ marginTop: 12 }}>
-            <div className="remote-status-meta">
-              <strong>本机 Hashcat 就绪</strong>
-              <span>{localStatus.source === "sidecar" ? "内置 Sidecar" : "系统 PATH"}</span>
-              {localStatus.version && <span>{localStatus.version}</span>}
-              <span>{localStatus.gpuAvailable ? "已识别 GPU" : "未识别 GPU"}</span>
-            </div>
-            {localStatus.devices.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {localStatus.devices.map((dev) => (
-                  <span key={`local-${dev.type}-${dev.id}-${dev.name}`} className="gpu-device-chip">
-                    #{dev.id} [{dev.type.toUpperCase()}] {dev.name}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {localStatus && !localStatus.available && (
-          <div className="remote-status-box" style={{ marginTop: 12 }}>
-            <div className="remote-status-meta">
-              <strong>未检测到本机 Hashcat</strong>
-            </div>
-            {isMacPlatform() ? (
-              <p style={{ margin: "6px 0 0" }}>
-                Hashcat 官方发行版不提供 macOS 二进制，本机无法直接跑 GPU 破解。请在上方
-                「远程 Linux GPU 节点」配置一台远程算力机；如果你自己在 <code>PATH</code> 里装好了
-                Hashcat（例如自行编译），刷新后本机检测仍会自动找到并使用它。
-              </p>
-            ) : (
-              <p style={{ margin: "6px 0 0" }}>
-                请参考 README 中的「自行配置 Hashcat」一节完成安装，或在上方配置「远程 Linux GPU 节点」使用远程算力。
-              </p>
-            )}
-          </div>
-        )}
-      </section>
-
+      {/* 1. 常用设置置顶 */}
       <section className="content-card grouped-card">
         <div className="setting-row">
           <div>
-            <h3>主题外观</h3>
-            <p>切换深色或浅色界面</p>
+            <h3>界面外观</h3>
+            <p>默认浅色，可随时切换护眼深灰</p>
           </div>
           <div className="segmented-control" role="group" aria-label="主题切换">
-            <button
-              type="button"
-              className={settings.theme === "dark" ? "active" : ""}
-              aria-pressed={settings.theme === "dark"}
-              onClick={() => setTheme("dark")}
-            >
-              <IconMoon size={13} />
-              深色
-            </button>
             <button
               type="button"
               className={settings.theme === "light" ? "active" : ""}
@@ -489,13 +176,22 @@ export function SettingsPage({
               <IconSun size={13} />
               浅色
             </button>
+            <button
+              type="button"
+              className={settings.theme === "dark" ? "active" : ""}
+              aria-pressed={settings.theme === "dark"}
+              onClick={() => setTheme("dark")}
+            >
+              <IconMoon size={13} />
+              深灰
+            </button>
           </div>
         </div>
 
         <div className="setting-row setting-divider">
           <div>
             <h3>保存找回的明文密码</h3>
-            <p>关闭后立即脱敏已存历史，密码列显示「未保存」</p>
+            <p>关闭后立即脱敏历史记录，密码列显示「未保存」</p>
           </div>
           <button
             type="button"
@@ -514,7 +210,7 @@ export function SettingsPage({
         <div className="setting-row setting-divider">
           <div>
             <h3>启动时检查更新</h3>
-            <p>静默读取 GitHub Releases 最新版本号，不发送任何本机数据</p>
+            <p>仅检测 GitHub 最新版本，不上传任何数据</p>
           </div>
           <button
             type="button"
@@ -532,8 +228,8 @@ export function SettingsPage({
 
         <div className="setting-row setting-divider">
           <div>
-            <h3>清空所有历史</h3>
-            <p>本地共保存 {historyCount} 条记录</p>
+            <h3>清空历史记录</h3>
+            <p>本地共 {historyCount} 条记录</p>
           </div>
           {!confirmClear ? (
             <button
@@ -565,29 +261,13 @@ export function SettingsPage({
 
         <div className="setting-row setting-divider">
           <div>
-            <h3>界面语言</h3>
-            <p>简体中文</p>
-          </div>
-          <select
-            className="text-input"
-            style={{ width: "auto", minWidth: 120 }}
-            value={settings.language}
-            disabled
-            aria-label="界面语言"
-          >
-            <option value="zh-CN">简体中文</option>
-          </select>
-        </div>
-
-        <div className="setting-row setting-divider">
-          <div>
-            <h3>应用版本</h3>
+            <h3>当前版本</h3>
             <p>
               <span className="mono">v{APP_VERSION}</span>
               {updateState.status === "checking" && " · 正在检查…"}
               {updateState.status === "up-to-date" && " · 已是最新"}
               {updateState.status === "update-available" && (
-                <> · 有新版本 <strong className="mono">v{updateState.latestVersion}</strong></>
+                <> · 发现新版本 <strong className="mono">v{updateState.latestVersion}</strong></>
               )}
               {updateState.status === "error" && ` · ${updateState.errorMessage}`}
             </p>
@@ -617,17 +297,417 @@ export function SettingsPage({
         </div>
       </section>
 
+      {/* 2. 算力加速与温控 */}
       <section className="content-card">
-        <div className="section-header" style={{ marginBottom: 6 }}>
-          <h3 style={{ marginBottom: 0 }}>MCP 本地接口（stdio）</h3>
-          <button type="button" className="btn btn-sm" onClick={() => void copyText("mcp", MCP_SNIPPET)}>
-            {copiedKey === "mcp" ? "已复制" : "复制配置"}
+        <div className="section-header" style={{ marginBottom: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h3 style={{ marginBottom: 0 }}>算力加速与温控</h3>
+            <span className={`pill ${engineKind === "browser" ? "tone-muted" : "tone-success"}`}>
+              {engineKind === "remote-hashcat"
+                ? "远程 GPU"
+                : engineKind === "tauri-hashcat"
+                  ? localStatus?.gpuAvailable
+                    ? "本机 GPU 就绪"
+                    : "本机 Hashcat"
+                  : "本地离线 CPU"}
+            </span>
+          </div>
+          {onRefreshLocalGpu && (
+            <button type="button" className="btn btn-sm" onClick={onRefreshLocalGpu}>
+              <IconRefresh size={13} />
+              重新检测
+            </button>
+          )}
+        </div>
+
+        <div className="compute-controls-grid">
+          <div className="form-field">
+            <label htmlFor="workload-profile">运行性能档位</label>
+            <select
+              id="workload-profile"
+              className="text-input"
+              value={String(settings.compute.workloadProfile)}
+              onChange={(event) =>
+                patchCompute({
+                  workloadProfile: Number(event.target.value) as HashcatWorkloadProfile,
+                })
+              }
+            >
+              <option value="1">省电（低发热，电脑流畅）</option>
+              <option value="2">均衡（推荐笔记本）</option>
+              <option value="3">高速（默认）</option>
+              <option value="4">满载（最高速度）</option>
+            </select>
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="hwmon-temp-abort">显卡高温保护上限</label>
+            <select
+              id="hwmon-temp-abort"
+              className="text-input"
+              value={String(hwmonTempAbort)}
+              onChange={(event) =>
+                patchCompute({ hwmonTempAbort: Number(event.target.value) })
+              }
+            >
+              <option value="85">85°C（保守护卡）</option>
+              <option value="95">95°C（默认推荐）</option>
+              <option value="100">100°C（较高上限）</option>
+              <option value="0">关闭温控保护（解决误报/中断）</option>
+            </select>
+          </div>
+        </div>
+
+        {localStatus?.available && localStatus.devices.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+            {localStatus.devices.map((dev) => (
+              <span key={`local-${dev.type}-${dev.id}-${dev.name}`} className="gpu-device-chip">
+                {dev.type === "gpu" ? "GPU" : "CPU"} · {dev.name}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <details className="inline-collapse" style={{ marginTop: 12 }}>
+          <summary>高级算力选项（算力偏好 / 设备模式）</summary>
+          <div className="compute-controls-grid" style={{ paddingTop: 10 }}>
+            <div className="form-field">
+              <label htmlFor="engine-preference">算力偏好</label>
+              <select
+                id="engine-preference"
+                className="text-input"
+                value={settings.compute.enginePreference}
+                onChange={(event) =>
+                  patchCompute({ enginePreference: event.target.value as EnginePreference })
+                }
+              >
+                <option value="auto">自动（远程 GPU → 本机 → 离线）</option>
+                <option value="remote-hashcat">优先远程 GPU</option>
+                <option value="tauri-hashcat">优先本机显卡</option>
+                <option value="browser">仅本地 CPU</option>
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="device-mode">设备模式</label>
+              <select
+                id="device-mode"
+                className="text-input"
+                value={settings.compute.deviceMode}
+                onChange={(event) =>
+                  patchCompute({ deviceMode: event.target.value as HashcatDeviceMode })
+                }
+              >
+                <option value="gpu">优先显卡（GPU）</option>
+                <option value="auto">自动（无显卡用 CPU）</option>
+                <option value="cpu">仅 CPU</option>
+              </select>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      {/* 3. 远程 GPU（内置自动 SSH 直连，极简填 IP） */}
+      <section className="content-card">
+        <div className="section-header" style={{ marginBottom: settings.remoteWorker.enabled ? 8 : 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h3 style={{ marginBottom: 0 }}>远程 GPU 加速</h3>
+            <span className={`pill ${remoteStatusPill.tone}`}>{remoteStatusPill.label}</span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            className="toggle-switch"
+            aria-checked={settings.remoteWorker.enabled}
+            aria-label="启用远程 GPU 加速"
+            onClick={() => {
+              const nextEnabled = !settings.remoteWorker.enabled;
+              patchRemote({ enabled: nextEnabled });
+              if (!nextEnabled) onDisconnectRemote?.();
+            }}
+          >
+            <span className="toggle-thumb" />
           </button>
         </div>
-        <p style={{ marginBottom: 0, fontSize: 13 }}>
-          供本地 AI 客户端调用，默认不监听网络端口。
-        </p>
-        <pre className="code-block">{MCP_SNIPPET}</pre>
+
+        {!settings.remoteWorker.enabled ? (
+          <p style={{ margin: "6px 0 0", fontSize: 12.5 }}>
+            开启后直接填 Linux GPU 服务器 IP 与密码，软件自动 SSH 连接并打通隧道，无需手动建隧道。
+          </p>
+        ) : (
+          <>
+            {connMode === "ssh" ? (
+              <>
+                <div className="ssh-direct-grid">
+                  <div className="form-field">
+                    <label htmlFor="remote-ssh-host">服务器 IP / 域名（支持直接粘贴 ssh 命令）</label>
+                    <input
+                      id="remote-ssh-host"
+                      type="text"
+                      className="text-input mono"
+                      value={ssh.host}
+                      placeholder="1.2.3.4 或直接粘贴 ssh -p 12345 root@host"
+                      onChange={(event) => handleHostInput(event.target.value)}
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="remote-ssh-port">SSH 端口</label>
+                    <input
+                      id="remote-ssh-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      className="text-input mono"
+                      value={ssh.port}
+                      onChange={(event) =>
+                        patchSsh({ port: Math.max(1, Math.min(65535, Number(event.target.value) || 22)) })
+                      }
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="remote-ssh-user">用户名</label>
+                    <input
+                      id="remote-ssh-user"
+                      type="text"
+                      className="text-input mono"
+                      value={ssh.username}
+                      placeholder="root"
+                      onChange={(event) => patchSsh({ username: event.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div className="ssh-auth-row">
+                  <div className="segmented-control" role="group" aria-label="SSH 登录方式">
+                    <button
+                      type="button"
+                      className={ssh.authType === "password" ? "active" : ""}
+                      onClick={() => patchSsh({ authType: "password" as RemoteSshAuthType })}
+                    >
+                      密码登录
+                    </button>
+                    <button
+                      type="button"
+                      className={ssh.authType === "key" ? "active" : ""}
+                      onClick={() => patchSsh({ authType: "key" as RemoteSshAuthType })}
+                    >
+                      私钥文件
+                    </button>
+                  </div>
+
+                  {ssh.authType === "password" ? (
+                    <div className="token-input-row" style={{ flex: 1 }}>
+                      <input
+                        id="remote-ssh-password"
+                        type={showPassword ? "text" : "password"}
+                        className="text-input mono"
+                        value={sshPassword}
+                        placeholder="输入服务器 SSH 密码（仅存本次内存）"
+                        autoComplete="off"
+                        onChange={(event) => onSshPasswordChange?.(event.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-icon"
+                        aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                      >
+                        {showPassword ? <IconEyeOff size={14} /> : <IconEye size={14} />}
+                      </button>
+                    </div>
+                  ) : (
+                    <input
+                      id="remote-ssh-keypath"
+                      type="text"
+                      className="text-input mono"
+                      style={{ flex: 1 }}
+                      value={ssh.keyPath}
+                      placeholder="留空自动使用 ~/.ssh/id_ed25519 或 id_rsa"
+                      onChange={(event) => patchSsh({ keyPath: event.target.value })}
+                    />
+                  )}
+                </div>
+
+                <div className="remote-options-row">
+                  <label className="inline-check">
+                    <input
+                      type="checkbox"
+                      checked={ssh.autoBootstrap}
+                      onChange={(event) => patchSsh({ autoBootstrap: event.target.checked })}
+                    />
+                    <span>远端未启动算力服务时，自动安装并启动</span>
+                  </label>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {remoteState.status === "connected" && onDisconnectRemote && (
+                      <button type="button" className="btn btn-sm" onClick={onDisconnectRemote}>
+                        断开
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={remoteState.status === "connecting" || !ssh.host.trim()}
+                      onClick={() => onTestRemoteConnection?.()}
+                    >
+                      {remoteState.status === "connecting"
+                        ? "正在连接…"
+                        : remoteState.status === "connected"
+                          ? "重新连接"
+                          : "连接远程 GPU"}
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="remote-form-grid">
+                  <div className="form-field">
+                    <label htmlFor="remote-endpoint">服务地址 / 端口</label>
+                    <input
+                      id="remote-endpoint"
+                      type="text"
+                      className="text-input mono"
+                      value={settings.remoteWorker.endpoint}
+                      placeholder="127.0.0.1:8787"
+                      onChange={(event) => patchRemote({ endpoint: event.target.value })}
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="remote-token">访问密钥（Token）</label>
+                    <div className="token-input-row">
+                      <input
+                        id="remote-token"
+                        type={showToken ? "text" : "password"}
+                        className="text-input mono"
+                        value={settings.remoteWorker.token}
+                        placeholder="nwk_..."
+                        autoComplete="off"
+                        onChange={(event) => patchRemote({ token: event.target.value })}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-icon"
+                        aria-label={showToken ? "隐藏密钥" : "显示密钥"}
+                        onClick={() => setShowToken((prev) => !prev)}
+                      >
+                        {showToken ? <IconEyeOff size={14} /> : <IconEye size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="remote-options-row">
+                  <label className="inline-check">
+                    <input
+                      type="checkbox"
+                      checked={settings.remoteWorker.rememberToken}
+                      onChange={(event) => patchRemote({ rememberToken: event.target.checked })}
+                    />
+                    <span>记住密钥</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={remoteState.status === "connecting"}
+                    onClick={() => onTestRemoteConnection?.()}
+                  >
+                    {remoteState.status === "connecting" ? "连接中…" : "连接测试"}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {remoteState.status === "connected" && remoteState.health && (
+              <div className="remote-status-box">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: 13 }}>
+                    {connMode === "ssh" && ssh.host ? `已通过 SSH 连接：${ssh.host}` : `已连接：${remoteState.normalizedUrl ?? settings.remoteWorker.endpoint}`}
+                  </strong>
+                  <span className={`pill ${remoteState.health.hashcatAvailable ? (remoteState.health.gpuAvailable ? "tone-success" : "tone-warning") : "tone-danger"}`}>
+                    {!remoteState.health.hashcatAvailable
+                      ? "缺少 Hashcat"
+                      : remoteState.health.gpuAvailable
+                        ? "GPU 就绪"
+                        : "仅 CPU"}
+                  </span>
+                </div>
+                {remoteState.health.devices.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                    {remoteState.health.devices.map((dev) => (
+                      <span key={`${dev.type}-${dev.id}-${dev.name}`} className="gpu-device-chip">
+                        {dev.type === "gpu" ? "GPU" : "CPU"} · {dev.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <RemoteVitalsRings vitals={remoteVitals} />
+              </div>
+            )}
+
+            {remoteState.status === "error" && remoteState.errorMessage && (
+              <div className="notice error-notice" role="alert" style={{ marginTop: 12 }}>
+                <strong>连接失败</strong>
+                <p>{remoteState.errorMessage}</p>
+              </div>
+            )}
+
+            <details className="inline-collapse" style={{ marginTop: 12 }}>
+              <summary>高级选项（切换手动直连 / 远端端口）</summary>
+              <div className="compute-controls-grid" style={{ paddingTop: 10 }}>
+                <div className="form-field">
+                  <label htmlFor="remote-conn-mode">连接方式</label>
+                  <select
+                    id="remote-conn-mode"
+                    className="text-input"
+                    value={connMode}
+                    onChange={(event) =>
+                      patchRemote({ connectionMode: event.target.value === "direct" ? "direct" : "ssh" })
+                    }
+                  >
+                    <option value="ssh">自动 SSH 直连（推荐，填 IP 即可）</option>
+                    <option value="direct">手动直连已有端口（网页版/自定义隧道）</option>
+                  </select>
+                </div>
+
+                {connMode === "ssh" && (
+                  <div className="form-field">
+                    <label htmlFor="remote-worker-port">远端算力端口</label>
+                    <input
+                      id="remote-worker-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      className="text-input mono"
+                      value={ssh.remotePort}
+                      onChange={(event) =>
+                        patchSsh({
+                          remotePort: Math.max(1, Math.min(65535, Number(event.target.value) || 8787)),
+                        })
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            </details>
+          </>
+        )}
+      </section>
+
+      {/* 4. 开发者 MCP 配置（默认折叠） */}
+      <section className="content-card">
+        <details className="inline-collapse">
+          <summary>开发者 / AI 工具接入（MCP）</summary>
+          <div style={{ paddingTop: 10 }}>
+            <div className="section-header" style={{ marginBottom: 6 }}>
+              <p style={{ margin: 0, fontSize: 12.5 }}>
+                接入 Claude / Codex 等 AI 后，可直接用自然语言描述任意组合（如“abd12 或 abd@”）让 AI 调工具跑。
+              </p>
+              <button type="button" className="btn btn-sm" onClick={() => void copyText("mcp", MCP_SNIPPET)}>
+                {copiedKey === "mcp" ? "已复制" : "复制配置"}
+              </button>
+            </div>
+            <pre className="code-block">{MCP_SNIPPET}</pre>
+          </div>
+        </details>
       </section>
     </PageShell>
   );

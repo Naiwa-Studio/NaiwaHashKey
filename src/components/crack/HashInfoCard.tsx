@@ -53,8 +53,8 @@ function escapeHashcatCharset(raw: string): string {
 }
 
 function buildBruteMask(config?: BruteForceConfig): { customFlag: string; mask: string; min: number; max: number } {
-  const min = Math.max(1, Math.min(8, config?.minLength ?? 1));
-  const max = Math.max(min, Math.min(8, config?.maxLength ?? 6));
+  const min = Math.max(1, Math.min(16, config?.minLength ?? 1));
+  const max = Math.max(min, Math.min(16, config?.maxLength ?? 6));
   const standardOnly = !config?.customChars;
   const standardFlags = [
     config?.digits ? "?d" : "",
@@ -132,8 +132,8 @@ function buildJohnCommand(
     }
   }
   if (attackMode === "bruteforce") {
-    const min = Math.max(1, Math.min(8, bruteConfig?.minLength ?? 1));
-    const max = Math.max(min, Math.min(8, bruteConfig?.maxLength ?? 6));
+    const min = Math.max(1, Math.min(16, bruteConfig?.minLength ?? 1));
+    const max = Math.max(min, Math.min(16, bruteConfig?.maxLength ?? 6));
     return `john --format=${fmt} --incremental --min-length=${min} --max-length=${max} ${hashFileName}`;
   }
   if (attackMode === "rules") {
@@ -213,151 +213,169 @@ export function HashInfoCard({
         ? "tone-brand"
         : "tone-danger";
 
+  const hasBlockingNotice =
+    !inspection.hash ||
+    !inspection.crackable ||
+    !inspection.hash.hashString;
+
   return (
-    <section className="info-card" aria-labelledby="hash-info-title" aria-live="polite">
-      <div className="section-header">
-        <div className="section-step">
-          <span className="step-dot">2</span>
-          <h3 id="hash-info-title" style={{ marginBottom: 0 }}>
-            哈希与加密信息
-          </h3>
-        </div>
-        <span className={`status-pill ${badgeTone}`}>
-          {inspection.primaryEncryptionLabel}
-        </span>
-      </div>
-
-      <dl className="stats-grid">
-        <div>
-          <dt>条目总数</dt>
-          <dd>{inspection.entries + inspection.directories}</dd>
-        </div>
-        <div>
-          <dt>文件数</dt>
-          <dd>{inspection.entries}</dd>
-        </div>
-        <div>
-          <dt>目录数</dt>
-          <dd>{inspection.directories}</dd>
-        </div>
-        <div>
-          <dt>加密条目</dt>
-          <dd>{inspection.encryptedEntries}</dd>
-        </div>
-      </dl>
-
-      {inspection.hash ? (
-        <div className="hash-box-wrap">
-          <div className="hash-box-header">
-            <div className="hash-meta">
-              <span className="pill tone-brand mono">
-                {FORMAT_TAG[inspection.hash.format]} · Mode {inspection.hash.hashcatMode}
-              </span>
-              <span title={inspection.hash.targetEntryName}>
-                目标条目：{inspection.hash.targetEntryName}（{formatBytes(inspection.hash.targetEntrySize)}）
-              </span>
-            </div>
-            {inspection.hash.hashString && (
-              <div className="hash-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setExpanded((prev) => !prev)}
-                >
-                  {expanded ? "收起" : "展开"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setShowCli((prev) => !prev)}
-                >
-                  {showCli ? "隐藏命令" : "CLI 导出"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={downloadHashFile}
-                >
-                  下载 .hash
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => void copyText(inspection.hash!.hashString!, "hash")}
-                >
-                  {copiedTarget === "hash" ? "已复制" : "复制哈希"}
-                </button>
-              </div>
-            )}
-          </div>
-          {inspection.hash.hashString ? (
-            <>
-              <pre
-                className={`hash-code${expanded ? " expanded" : ""}`}
-                title={expanded ? undefined : inspection.hash.hashString}
-              >
-                {inspection.hash.hashString}
-              </pre>
-              {showCli && (
-                <div className="cli-export-box">
-                  <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                    示例命令（请先点击「下载 .hash」，并将示例中的 <code>wordlist.txt</code> / 规则文件替换为本机路径）：
-                  </span>
-                  <div className="cli-export-row">
-                    <code className="cli-export-code">{hashcatCmd}</code>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void copyText(hashcatCmd, "hashcat")}
-                    >
-                      {copiedTarget === "hashcat" ? "已复制" : "复制 hashcat"}
-                    </button>
-                  </div>
-                  <div className="cli-export-row">
-                    <code className="cli-export-code">{johnCmd}</code>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void copyText(johnCmd, "john")}
-                    >
-                      {copiedTarget === "john" ? "已复制" : "复制 john"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="notice warning-notice" role="status" style={{ marginTop: 6 }}>
-              <strong>哈希超出 hashcat 单行导出上限</strong>
-              <p>
-                {inspection.hash.hashcatExportNotice ??
-                  "目标加密条目体积超过 hashcat 该模式支持的内联长度限制，暂不导出哈希字符串；你仍可直接在本机浏览器中尝试本地碰撞。"}
-              </p>
-            </div>
-          )}
-          {!inspection.crackable && inspection.unrecoverableReason && (
-            <div className="notice error-notice" role="alert" style={{ marginTop: 12 }}>
-              <strong>暂不支持在浏览器内直接碰撞</strong>
-              <p>{inspection.unrecoverableReason}</p>
-            </div>
-          )}
-        </div>
-      ) : (
+    <section className="info-card compact-info-card" aria-labelledby="hash-info-title" aria-live="polite">
+      {hasBlockingNotice && !inspection.hash && (
         <div
           className={`notice ${inspection.primaryEncryption === "none" ? "warning-notice" : "error-notice"}`}
           role="alert"
-          style={{ marginTop: 16 }}
         >
           <strong>
             {inspection.primaryEncryption === "none"
               ? `「${fileName}」未检测到加密条目`
-              : "无法提取可碰撞的哈希"}
+              : "无法提取可找回的加密信息"}
           </strong>
           <p>
             {inspection.unrecoverableReason ??
-              "该压缩包不包含支持的加密条目（ZipCrypto、WinZip AES、RAR5 或 7z AES-256），无法继续密码找回。"}
+              "该压缩包不包含支持的加密格式（ZIP、RAR5 或 7z），无法继续找回密码。"}
           </p>
         </div>
+      )}
+
+      {inspection.hash && !inspection.hash.hashString && (
+        <div className="notice warning-notice" role="status" style={{ marginBottom: 10 }}>
+          <strong>哈希超出 hashcat 单行导出上限</strong>
+          <p>
+            {inspection.hash.hashcatExportNotice ??
+              "目标加密条目体积超过 hashcat 该模式支持的内联长度限制，暂不导出哈希字符串；你仍可直接在本机浏览器中尝试本地找回。"}
+          </p>
+        </div>
+      )}
+
+      {inspection.hash && !inspection.crackable && inspection.unrecoverableReason && (
+        <div className="notice error-notice" role="alert" style={{ marginBottom: 10 }}>
+          <strong>暂不支持在浏览器内直接碰撞</strong>
+          <p>{inspection.unrecoverableReason}</p>
+        </div>
+      )}
+
+      {inspection.hash && (
+        <details className="tech-details">
+          <summary>
+            <div className="tech-summary-left">
+              <span id="hash-info-title" className="tech-summary-title">
+                查看哈希与命令行导出
+              </span>
+              <span className={`status-pill ${badgeTone}`}>
+                {inspection.primaryEncryptionLabel}
+              </span>
+              <span className="tech-summary-meta">
+                共 {inspection.entries} 个文件（{inspection.encryptedEntries} 个加密）
+              </span>
+            </div>
+            <span className="tech-summary-hint mono">
+              {FORMAT_TAG[inspection.hash.format]} · Mode {inspection.hash.hashcatMode}
+            </span>
+          </summary>
+
+          <div className="tech-details-body">
+            <dl className="stats-grid">
+              <div>
+                <dt>条目总数</dt>
+                <dd>{inspection.entries + inspection.directories}</dd>
+              </div>
+              <div>
+                <dt>文件数</dt>
+                <dd>{inspection.entries}</dd>
+              </div>
+              <div>
+                <dt>目录数</dt>
+                <dd>{inspection.directories}</dd>
+              </div>
+              <div>
+                <dt>加密条目</dt>
+                <dd>{inspection.encryptedEntries}</dd>
+              </div>
+            </dl>
+
+            <div className="hash-box-wrap">
+              <div className="hash-box-header">
+                <div className="hash-meta">
+                  <span className="pill tone-brand mono">
+                    {FORMAT_TAG[inspection.hash.format]} · Mode {inspection.hash.hashcatMode}
+                  </span>
+                  <span title={inspection.hash.targetEntryName}>
+                    目标条目：{inspection.hash.targetEntryName}（{formatBytes(inspection.hash.targetEntrySize)}）
+                  </span>
+                </div>
+                {inspection.hash.hashString && (
+                  <div className="hash-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setExpanded((prev) => !prev)}
+                    >
+                      {expanded ? "收起" : "展开"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setShowCli((prev) => !prev)}
+                    >
+                      {showCli ? "隐藏命令" : "CLI 导出"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={downloadHashFile}
+                    >
+                      下载 .hash
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void copyText(inspection.hash!.hashString!, "hash")}
+                    >
+                      {copiedTarget === "hash" ? "已复制" : "复制哈希"}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {inspection.hash.hashString && (
+                <>
+                  <pre
+                    className={`hash-code${expanded ? " expanded" : ""}`}
+                    title={expanded ? undefined : inspection.hash.hashString}
+                  >
+                    {inspection.hash.hashString}
+                  </pre>
+                  {showCli && (
+                    <div className="cli-export-box">
+                      <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                        示例命令（请先点击「下载 .hash」，并将示例中的 <code>wordlist.txt</code> / 规则文件替换为本机路径）：
+                      </span>
+                      <div className="cli-export-row">
+                        <code className="cli-export-code">{hashcatCmd}</code>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void copyText(hashcatCmd, "hashcat")}
+                        >
+                          {copiedTarget === "hashcat" ? "已复制" : "复制 hashcat"}
+                        </button>
+                      </div>
+                      <div className="cli-export-row">
+                        <code className="cli-export-code">{johnCmd}</code>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void copyText(johnCmd, "john")}
+                        >
+                          {copiedTarget === "john" ? "已复制" : "复制 john"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </details>
       )}
     </section>
   );
