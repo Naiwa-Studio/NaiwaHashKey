@@ -4,12 +4,7 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
-    inputs:
-      tag_name:
-        description: "Existing Git tag to build and release (e.g. v0.3.0)"
-        required: true
-        default: "v0.3.0"
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -20,21 +15,23 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
-      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
       is_draft: ${{ steps.resolve.outputs.is_draft }}
     steps:
       - name: Resolve and validate tag
         id: resolve
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag_name }}
         run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::Release workflow must be run from a Git tag (select a tag under 'Use workflow from')."
+            exit 1
+          fi
+          TAG="$REF_NAME"
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TAG="$INPUT_TAG"
             IS_DRAFT="true"
           else
-            TAG="$REF_NAME"
             IS_DRAFT="false"
           fi
           if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
@@ -42,14 +39,7 @@ jobs:
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "checkout_ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
           echo "is_draft=$IS_DRAFT" >> "$GITHUB_OUTPUT"
-
-      - name: Verify tag exists in repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.resolve.outputs.checkout_ref }}
-          persist-credentials: false
 
   build-tauri:
     name: Build Desktop (${{ matrix.label }})
@@ -84,10 +74,9 @@ jobs:
             asset_suffix: ""
     runs-on: ${{ matrix.platform }}
     steps:
-      - name: Checkout exact release tag
+      - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate-tag.outputs.checkout_ref }}
           persist-credentials: false
 
       - name: Install Linux Tauri system dependencies
@@ -96,18 +85,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config libssl-dev
 
-      # Release builds intentionally avoid Actions caches when checking out a
-      # tag ref so builds stay clean and cannot read or poison shared caches.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          key: ${{ matrix.label }}
 
       - name: Download and verify official Hashcat bundle
         if: matrix.bundle_hashcat == 'true'
@@ -235,17 +229,16 @@ jobs:
     needs: validate-tag
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout exact release tag
+      - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate-tag.outputs.checkout_ref }}
           persist-credentials: false
 
-      # Avoid Actions cache on dynamic tag checkout to prevent cache poisoning.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Build and package remote worker
         env:
@@ -271,10 +264,9 @@ jobs:
       contents: write
     steps:
       # Checkout is needed so the release notes file (.github/release-notes.md) is available.
-      - name: Checkout exact release tag
+      - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate-tag.outputs.checkout_ref }}
           persist-credentials: false
 
       - name: Download all release artifacts
