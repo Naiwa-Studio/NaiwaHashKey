@@ -30,7 +30,7 @@ export type { HashcatDetection };
 
 const execFileAsync = promisify(execFile);
 
-const WORKER_VERSION = "0.4.0";
+const WORKER_VERSION = "0.4.1";
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
 const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;

@@ -171,7 +171,7 @@ test("SettingsPage renders theme, plaintext-history, clear-history, GPU thermal 
     historyCount: 3,
     updateState: {
       status: "update-available",
-      currentVersion: "0.4.0",
+      currentVersion: "0.4.1",
       latestVersion: "0.5.0",
       releaseUrl: "https://github.com/Naiwa-Studio/NaiwaHashKey/releases/tag/v0.5.0",
       releaseName: "v0.5.0",
@@ -192,7 +192,7 @@ test("SettingsPage renders theme, plaintext-history, clear-history, GPU thermal 
     "远程 GPU 加速",
     "服务器 IP / 域名",
     "连接远程 GPU",
-    "v0.4.0",
+    "v0.4.1",
     "v0.5.0",
     "检查更新",
   ]) {
@@ -303,7 +303,7 @@ test("v0.4 AttackModePanel, DropZone badges, HashInfoCard CLI export, CrackRunne
   assert.equal(drop.includes(".zip,.rar,.7z") || drop.includes("7Z"), true);
   const settings = html(createElement(SettingsPage, { engineKind: "browser", settings: { ...DEFAULT_SETTINGS }, historyCount: 0, onUpdateSettings: noop, onClearHistory: noop }));
   assert.equal(settings.includes("mcpServers"), true);
-  assert.equal(settings.includes("v0.4.0"), true);
+  assert.equal(settings.includes("v0.4.1"), true);
 
   const remoteRunner = html(createElement(CrackRunner, {
     status: "running",

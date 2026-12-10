@@ -4,6 +4,13 @@ All notable user-facing changes to NaiwaHashKey are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-10
+
+### Changed
+- Redesigned the desktop & web UI in the clean `shadcn-admin` style: high-contrast monochrome Slate/Zinc Light & Dark themes, refined borders, tight radii, and flat card hierarchy.
+- Upgraded the navigation shell with a grouped collapsible sidebar (240px expanded / 60px icon rail) and a sticky top header featuring breadcrumbs, quick `⌘K` command search, engine status badge, and theme switcher.
+- Refreshed History and Wordlist management pages to match `shadcn-admin`'s `/users` data table layout with compact search, dashed-border facet filter chips with live counts, bordered status/password badges, and footer summaries.
+
 ### Added
 - Bundled official Hashcat binary inside the Linux `.deb` release build (same download/verify pipeline as Windows), so Linux now works out of the box like Windows.
 - Mask attack custom charset slots `?3`/`?4` (hashcat-compatible, in addition to the existing `?1`/`?2`), for fully arbitrary per-position character sets.

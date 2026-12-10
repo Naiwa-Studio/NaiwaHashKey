@@ -792,7 +792,7 @@ async function handleJsonRpc(value: unknown, context: McpServerContext): Promise
   try {
     switch (request.method) {
       case "initialize":
-        return response(request.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "naiwahashkey-mcp", version: "0.4.0" } });
+        return response(request.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "naiwahashkey-mcp", version: "0.4.1" } });
       case "notifications/initialized": return null;
       case "ping": return response(request.id, {});
       case "tools/list": return response(request.id, { tools: TOOLS });

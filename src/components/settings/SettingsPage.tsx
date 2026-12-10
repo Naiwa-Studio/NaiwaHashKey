@@ -158,7 +158,12 @@ export function SettingsPage({
           : { label: "未连接", tone: "tone-warning" };
 
   return (
-    <PageShell id="settings-title" title="设置" narrow>
+    <PageShell
+      id="settings-title"
+      title="设置"
+      subtitle="配置外观主题、隐私策略、本机 GPU 温控及远程 SSH 算力节点。"
+      narrow
+    >
       {/* 1. 常用设置置顶 */}
       <section className="content-card grouped-card">
         <div className="setting-row">

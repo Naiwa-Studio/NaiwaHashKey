@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { AttackMode, HistoryRecord } from "../../core/types.ts";
 import { formatDateTime, formatDuration, formatNumber } from "../format.ts";
-import { IconHistory } from "../icons/Icons.tsx";
+import { IconCopy, IconHistory, IconSearch, IconTrash, IconX } from "../icons/Icons.tsx";
 import { PageShell } from "../layout/PageShell.tsx";
 
 interface HistoryTableProps {
@@ -33,6 +33,20 @@ export function HistoryTable({
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
+  const statusCounts = useMemo(() => {
+    const counts: Record<StatusFilter, number> = {
+      all: records.length,
+      found: 0,
+      exhausted: 0,
+      cancelled: 0,
+      error: 0,
+    };
+    for (const r of records) {
+      counts[r.status] += 1;
+    }
+    return counts;
+  }, [records]);
+
   const filteredRecords = useMemo(() => {
     const q = query.trim().toLowerCase();
     return records.filter((record) => {
@@ -44,6 +58,8 @@ export function HistoryTable({
       );
     });
   }, [records, query, statusFilter]);
+
+  const isFiltered = query.trim().length > 0 || statusFilter !== "all";
 
   async function copyPassword(record: HistoryRecord) {
     if (!savePlaintextPassword || !record.passwordSaved || record.password === null) return;
@@ -59,17 +75,24 @@ export function HistoryTable({
   return (
     <PageShell
       id="history-title"
-      title="历史"
+      title="历史记录"
+      subtitle="管理与筛选所有本地压缩包密码找回记录与结果统计。"
       action={
-        records.length > 0 && !confirmClear ? (
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={() => setConfirmClear(true)}
-          >
-            清空全部
+        <div className="page-action-group">
+          <button type="button" className="btn btn-sm" onClick={onGoToCrack}>
+            新建任务
           </button>
-        ) : undefined
+          {records.length > 0 && !confirmClear && (
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={() => setConfirmClear(true)}
+            >
+              <IconTrash size={13} />
+              清空全部
+            </button>
+          )}
+        </div>
       }
     >
       {confirmClear && (
@@ -105,37 +128,59 @@ export function HistoryTable({
           </button>
         </div>
       ) : (
-        <>
-          <div className="filter-toolbar">
-            <div className="filter-pills" role="group" aria-label="状态筛选">
-              {(
-                [
-                  { key: "all", label: "全部" },
-                  { key: "found", label: "成功" },
-                  { key: "exhausted", label: "未命中" },
-                  { key: "cancelled", label: "已取消" },
-                  { key: "error", label: "失败" },
-                ] as const
-              ).map((item) => (
+        <div className="datatable-shell">
+          <div className="filter-toolbar" role="toolbar" aria-label="历史记录筛选工具栏">
+            <div className="filter-toolbar-left">
+              <div className="search-input-wrap">
+                <span className="search-input-icon" aria-hidden="true">
+                  <IconSearch size={14} />
+                </span>
+                <input
+                  type="search"
+                  className="text-input search-input-compact"
+                  value={query}
+                  placeholder="筛选文件名或加密类型…"
+                  aria-label="搜索历史记录"
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+
+              <div className="filter-pills" role="group" aria-label="状态筛选">
+                {(
+                  [
+                    { key: "all", label: "全部" },
+                    { key: "found", label: "成功" },
+                    { key: "exhausted", label: "未命中" },
+                    { key: "cancelled", label: "已取消" },
+                    { key: "error", label: "失败" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`filter-pill${statusFilter === item.key ? " active" : ""}`}
+                    onClick={() => setStatusFilter(item.key)}
+                  >
+                    <span>{item.label}</span>
+                    <span className="filter-pill-count mono">{statusCounts[item.key]}</span>
+                  </button>
+                ))}
+              </div>
+
+              {isFiltered && (
                 <button
-                  key={item.key}
                   type="button"
-                  className={`filter-pill${statusFilter === item.key ? " active" : ""}`}
-                  onClick={() => setStatusFilter(item.key)}
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setQuery("");
+                    setStatusFilter("all");
+                  }}
                 >
-                  {item.label}
+                  重置
+                  <IconX size={13} />
                 </button>
-              ))}
+              )}
             </div>
-            <input
-              type="search"
-              className="text-input"
-              style={{ maxWidth: 240 }}
-              value={query}
-              placeholder="搜索文件名或加密类型…"
-              aria-label="搜索历史记录"
-              onChange={(e) => setQuery(e.target.value)}
-            />
           </div>
 
           <section className="card table-card">
@@ -143,13 +188,13 @@ export function HistoryTable({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>时间</th>
                     <th>文件名</th>
                     <th>加密 / 模式</th>
                     <th>状态</th>
                     <th>密码</th>
                     <th>统计</th>
-                    <th>操作</th>
+                    <th>时间</th>
+                    <th style={{ textAlign: "right" }}>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -178,13 +223,10 @@ export function HistoryTable({
 
                     return (
                       <tr key={record.id}>
-                        <td className="mono" style={{ whiteSpace: "nowrap", fontSize: 12.5 }}>
-                          {formatDateTime(record.timestamp)}
-                        </td>
                         <td
                           style={{
                             fontWeight: 600,
-                            maxWidth: 210,
+                            maxWidth: 230,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -194,18 +236,20 @@ export function HistoryTable({
                           {record.fileName}
                         </td>
                         <td style={{ whiteSpace: "nowrap" }}>
-                          <div>{record.encryptionLabel}</div>
-                          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
-                            {record.archiveFormat && (
-                              <span className="pill tone-brand mono" style={{ fontSize: 10.5 }}>
-                                {record.archiveFormat.toUpperCase()}
-                              </span>
-                            )}
-                            {record.attackMode && (
-                              <span className="pill tone-muted" style={{ fontSize: 10.5 }}>
-                                {ATTACK_MODE_LABEL[record.attackMode]}
-                              </span>
-                            )}
+                          <div className="table-sub-stack">
+                            <span>{record.encryptionLabel}</span>
+                            <div className="table-badge-row">
+                              {record.archiveFormat && (
+                                <span className="pill tone-brand mono" style={{ fontSize: 10.5 }}>
+                                  {record.archiveFormat.toUpperCase()}
+                                </span>
+                              )}
+                              {record.attackMode && (
+                                <span className="pill tone-muted" style={{ fontSize: 10.5 }}>
+                                  {ATTACK_MODE_LABEL[record.attackMode]}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </td>
                         <td>
@@ -213,7 +257,7 @@ export function HistoryTable({
                         </td>
                         <td>
                           {hasPassword ? (
-                            <code className="mono" style={{ color: "var(--success)", fontWeight: 700 }}>
+                            <code className="mono table-pwd-badge">
                               {record.password === "" ? "(空密码)" : record.password}
                             </code>
                           ) : (
@@ -225,7 +269,10 @@ export function HistoryTable({
                         <td className="mono" style={{ fontSize: 12, color: "var(--muted)", whiteSpace: "nowrap" }}>
                           {formatNumber(record.attempts)} 次 · {formatDuration(record.elapsedMs)}
                         </td>
-                        <td>
+                        <td className="mono" style={{ whiteSpace: "nowrap", fontSize: 12, color: "var(--muted)" }}>
+                          {formatDateTime(record.timestamp)}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
                           <div className="table-actions">
                             {hasPassword && (
                               <button
@@ -233,6 +280,7 @@ export function HistoryTable({
                                 className="btn btn-sm"
                                 onClick={() => void copyPassword(record)}
                               >
+                                <IconCopy size={12} />
                                 {copiedId === record.id ? "已复制" : "复制"}
                               </button>
                             )}
@@ -250,7 +298,7 @@ export function HistoryTable({
                   })}
                   {filteredRecords.length === 0 && (
                     <tr>
-                      <td colSpan={7} style={{ textAlign: "center", color: "var(--muted)", padding: 24 }}>
+                      <td colSpan={7} style={{ textAlign: "center", color: "var(--muted)", padding: 32 }}>
                         没有符合当前筛选条件的历史记录。
                       </td>
                     </tr>
@@ -259,7 +307,15 @@ export function HistoryTable({
               </table>
             </div>
           </section>
-        </>
+
+          <div className="datatable-footer">
+            <span>
+              共显示 <strong className="mono">{formatNumber(filteredRecords.length)}</strong> /{" "}
+              <span className="mono">{formatNumber(records.length)}</span> 条记录
+            </span>
+            <span>数据仅保存在本机，不会上传云端</span>
+          </div>
+        </div>
       )}
     </PageShell>
   );

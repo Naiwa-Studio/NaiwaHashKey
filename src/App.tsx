@@ -14,6 +14,7 @@ import { ZipKnownPlaintextPanel } from "./components/crack/AttackModes/ZipKnownP
 import { HistoryTable } from "./components/history/HistoryTable.tsx";
 import { PageShell } from "./components/layout/PageShell.tsx";
 import { SidebarNav } from "./components/layout/SidebarNav.tsx";
+import { TopHeader } from "./components/layout/TopHeader.tsx";
 import { SettingsPage } from "./components/settings/SettingsPage.tsx";
 import { WordlistTable } from "./components/wordlists/WordlistTable.tsx";
 import { formatBigCount } from "./components/format.ts";
@@ -178,6 +179,7 @@ function filterByLengthHint(candidates: readonly string[], hint: SimpleLengthHin
 export default function App() {
   const [initialPersistentState] = useState(loadInitialPersistentState);
   const [page, setPage] = useState<PageKey>("crack");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(initialPersistentState.settings);
   const [historyRecords, setHistoryRecords] = useState(initialPersistentState.historyRecords);
   const [userWordlists, setUserWordlists] = useState<StoredWordlist[]>(() => loadUserWordlists());
@@ -1807,7 +1809,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
       {isGlobalDragging && (
         <div className="global-drop-overlay" aria-live="polite">
           <div className="global-drop-box">
@@ -1829,10 +1831,28 @@ export default function App() {
         gpuAvailable={Boolean(localStatus?.gpuAvailable || (remoteHashcatAvailable && remoteGpuAvailable))}
         updateState={updateState}
         theme={settings.theme}
+        collapsed={sidebarCollapsed}
         onToggleTheme={() =>
           handleUpdateSettings({ theme: settings.theme === "dark" ? "light" : "dark" })
         }
       />
+
+      <div className="app-inset">
+        <TopHeader
+          activePage={page}
+          onSelectPage={setPage}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+          theme={settings.theme}
+          onToggleTheme={() =>
+            handleUpdateSettings({ theme: settings.theme === "dark" ? "light" : "dark" })
+          }
+          uiMode={settings.uiMode}
+          onSwitchUiMode={switchUiMode}
+          engineKind={activeDefaultEngine}
+          remoteConnected={remoteConnected && remoteHashcatAvailable}
+          gpuAvailable={Boolean(localStatus?.gpuAvailable || (remoteHashcatAvailable && remoteGpuAvailable))}
+        />
 
       <main className="main-content">
         {updateState.status === "update-available" && !updateBannerDismissed && (
@@ -1889,6 +1909,7 @@ export default function App() {
           <PageShell
             id="crack-title"
             title="找回密码"
+            subtitle="支持 ZIP · RAR5 · 7z 离线解析，按场景自由切换普通或专业模式。"
             action={
               <div className="mode-pill-switch" role="group" aria-label="界面模式切换">
                 <button
@@ -2308,6 +2329,7 @@ export default function App() {
           />
         )}
       </main>
+      </div>
     </div>
   );
 }

@@ -696,7 +696,7 @@ function runHashcatJob(opts) {
 
 // src/remote/worker.ts
 var execFileAsync = promisify(execFile2);
-var WORKER_VERSION = "0.4.0";
+var WORKER_VERSION = "0.4.1";
 var DEFAULT_HOST = "127.0.0.1";
 var DEFAULT_PORT = 8787;
 var DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;

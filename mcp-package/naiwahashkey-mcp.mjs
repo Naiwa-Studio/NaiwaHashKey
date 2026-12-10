@@ -14840,7 +14840,7 @@ async function handleJsonRpc(value, context) {
   try {
     switch (request.method) {
       case "initialize":
-        return response(request.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "naiwahashkey-mcp", version: "0.4.0" } });
+        return response(request.id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "naiwahashkey-mcp", version: "0.4.1" } });
       case "notifications/initialized":
         return null;
       case "ping":

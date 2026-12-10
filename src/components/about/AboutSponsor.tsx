@@ -25,7 +25,12 @@ export function AboutSponsor({
   onCheckUpdates,
 }: AboutSponsorProps) {
   return (
-    <PageShell id="about-title" title="关于" narrow>
+    <PageShell
+      id="about-title"
+      title="关于"
+      subtitle="开源协议、版本更新与社区赞助渠道。"
+      narrow
+    >
       <article className="content-card about-brand-card">
         <img src="/logo.png" alt="NaiwaHashKey" className="about-brand-logo" width={68} height={68} />
         <div>
