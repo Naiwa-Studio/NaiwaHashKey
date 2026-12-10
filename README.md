@@ -92,7 +92,7 @@ By default this only runs safe, bounded attempts on your CPU. If you also want i
 |---|---|---|
 | **Windows (recommended)** | `NaiwaHashKey_*_x64-setup.exe` | Bundled, works out of the box |
 | Windows (MSI) | `NaiwaHashKey_*_x64_en-US.msi` | Bundled |
-| Windows (portable `.zip`, bring your own Hashcat) | `NaiwaHashKey_*_x64-portable.zip` | Not included — extract anywhere and drop Hashcat into `hashcat/` |
+| Windows (portable `.zip`) | `NaiwaHashKey_*_x64-portable.zip` | Bundled — no install needed, unzip & run |
 | macOS Apple Silicon / Intel | `*_aarch64.dmg` / `*_x64.dmg` | Not available (use a remote GPU worker) |
 | Linux (Debian / Ubuntu) | `*_amd64.deb` | Bundled, works out of the box* |
 | Linux GPU server | `naiwahashkey-remote-worker-*.tar.gz` | Install on the server |
@@ -103,9 +103,9 @@ The only external program NaiwaHashKey uses is **[Hashcat](https://hashcat.net/h
 
 **macOS**: Hashcat's official releases do not ship a macOS binary, so the desktop app cannot run GPU cracking locally — use a **Self-Hosted Linux GPU Worker** instead (set it up under **Settings → Remote Linux GPU Node**). If you already have a Hashcat binary on your `PATH` yourself (e.g. a self-built one), the app will still detect and use it automatically.
 
-**Setting up Hashcat yourself** (`-portable.zip` Windows build):
+**Replacing or upgrading Hashcat yourself** (`-portable.zip` Windows build):
 
-- **Windows**: download the official release from hashcat.net, extract it with 7-Zip, rename the **whole** folder to `hashcat` and put it next to `NaiwaHashKey.exe` (so `hashcat\hashcat.exe` exists), or add that folder to `PATH`. Don't copy only the `.exe`; it needs the `OpenCL` and `modules` folders beside it.
+- **Windows**: the portable zip already bundles Hashcat v8.1.0 inside `hashcat\`. If you want to swap in a different release, download it from hashcat.net, extract it with 7-Zip, and replace the **whole** `hashcat` folder next to `NaiwaHashKey.exe` (so `hashcat\hashcat.exe` exists alongside `OpenCL` and `modules`), or add it to `PATH`.
 
 Restart the app; the detected Hashcat version shows in the engine status. Installers are not code-signed, so Windows SmartScreen may warn (More info → Run anyway).
 

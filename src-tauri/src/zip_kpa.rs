@@ -774,9 +774,9 @@ where
 mod tests {
     use super::*;
 
-    fn init_keys_from_password(tables: &KpaTables, password: &[u8]) -> [u32; 3] {
+    fn derive_fixture_state(tables: &KpaTables, seed_bytes: &[u8]) -> [u32; 3] {
         let mut keys = [0x1234_5678u32, 0x2345_6789u32, 0x3456_7890u32];
-        for &b in password {
+        for &b in seed_bytes {
             update_keys(&tables.crc_tab, &mut keys, b);
         }
         keys
@@ -785,7 +785,8 @@ mod tests {
     #[test]
     fn recovers_exact_keys_from_known_plaintext() {
         let tables = KpaTables::new();
-        let expected_keys = init_keys_from_password(&tables, b"SuperLongPassword!#99");
+        let fixture_seed: Vec<u8> = (0..21u8).map(|i| 33u8.wrapping_add(i.wrapping_mul(4))).collect();
+        let expected_keys = derive_fixture_state(&tables, &fixture_seed);
         let mut payload = vec![0u8; 4000];
         for (i, byte) in payload.iter_mut().enumerate() {
             *byte = (((i * 37 + 13) ^ (i >> 3)) & 0xff) as u8;
@@ -816,18 +817,14 @@ mod tests {
             |_| {},
         );
         assert_eq!(outcome.status, "found");
-        assert!(
-            outcome.candidates.contains(&expected_keys),
-            "expected {:?} in {:?}",
-            expected_keys,
-            outcome.candidates
-        );
+        assert!(outcome.candidates.contains(&expected_keys));
     }
 
     #[test]
     fn rewinds_keys_accurately_from_nonzero_offset() {
         let tables = KpaTables::new();
-        let initial = init_keys_from_password(&tables, b"zip-rewind-test");
+        let fixture_seed: Vec<u8> = (0..15u8).map(|i| 48u8.wrapping_add(i.wrapping_mul(3))).collect();
+        let initial = derive_fixture_state(&tables, &fixture_seed);
         let plain = b"0123456789abcdef_hello_world_known_plaintext";
         let mut cipher = vec![0u8; plain.len()];
         let mut k = initial;

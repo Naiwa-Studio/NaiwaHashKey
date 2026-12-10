@@ -999,8 +999,17 @@ fn format_hashcat_stderr(lines: &[String], fallback: String) -> String {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtractArchiveRequest {
+    archive_path: String,
+    passphrase: String,
+}
+
 #[tauri::command]
-fn extract_archive_with_password(archive_path: String, password: String) -> Result<String, String> {
+fn extract_archive_with_password(request: ExtractArchiveRequest) -> Result<String, String> {
+    let archive_path = request.archive_path;
+    let password = request.passphrase;
     let src = PathBuf::from(archive_path.trim());
     if !src.is_file() {
         return Err("找不到原始压缩包文件路径。".into());

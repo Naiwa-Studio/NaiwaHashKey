@@ -58,7 +58,7 @@ jobs:
             platform: windows-latest
             bundles: portable
             target: ""
-            bundle_hashcat: "false"
+            bundle_hashcat: "true"
             asset_suffix: ""
           - label: macos-universal
             platform: macos-15
@@ -167,6 +167,7 @@ jobs:
           TAURI_BUNDLES: ${{ matrix.bundles }}
           TAURI_TARGET: ${{ matrix.target }}
           ASSET_SUFFIX: ${{ matrix.asset_suffix }}
+          BUNDLE_HASHCAT: ${{ matrix.bundle_hashcat }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
@@ -178,26 +179,28 @@ jobs:
             mkdir -p "${STAGE_DIR}/hashcat"
             cp "src-tauri/target/release/naiwahashkey.exe" "${STAGE_DIR}/NaiwaHashKey.exe"
             cp LICENSE NOTICE "${STAGE_DIR}/"
+            if [ "$BUNDLE_HASHCAT" = "true" ]; then
+              cp -R src-tauri/vendor/hashcat/. "${STAGE_DIR}/hashcat/"
+              test -f "${STAGE_DIR}/hashcat/hashcat.exe"
+            fi
             cat > "${STAGE_DIR}/hashcat/README.txt" <<'EOF'
-          NaiwaHashKey 便携版 — 自定义 Hashcat 目录说明 / Portable Edition Hashcat Setup
+          NaiwaHashKey 便携版 — 内置 Hashcat 目录说明 / Portable Edition Bundled Hashcat
 
           [中文]
-          1. 从 https://hashcat.net/hashcat/ 或 https://github.com/hashcat/hashcat/releases 下载官方 Hashcat 压缩包（推荐锁定版 v8.1.0）。
-          2. 用 7-Zip 解压到当前 hashcat/ 目录中：
+          1. 本便携版已内置官方锁定版 Hashcat（v8.1.0，MIT 协议，已校验 SHA-256），解压整个压缩包后直接双击 NaiwaHashKey.exe 即可使用 GPU / CPU 本地高速加速，无需额外安装。
+          2. 如需自行更换或升级 Hashcat 版本，可将新版本官方文件替换进当前 hashcat/ 目录：
              - 直接平铺：hashcat/hashcat.exe（以及同级 OpenCL/、modules/、hashcat-*.dll 等）
-             - 或保留一层子目录：hashcat/hashcat-8.1.0/hashcat.exe
+             - 或保留一层子目录：hashcat/hashcat-x.y.z/hashcat.exe
              两种目录结构都会在启动 NaiwaHashKey.exe 时自动识别！
-          3. 如果系统 PATH 中已安装 hashcat，也可直接使用，无需重复放置。
-          4. 不放置 Hashcat 也可直接使用内置离线 CPU 引擎，或在「设置」中连接远程 Linux GPU 节点。
+          3. 注意：请先完整解压 .zip 到普通文件夹后再运行，不要在压缩包预览窗口中直接双击 exe。
 
           [English]
-          1. Download the official Hashcat archive from https://hashcat.net/hashcat/ or https://github.com/hashcat/hashcat/releases (recommended pinned release: v8.1.0).
-          2. Extract it into this hashcat/ folder:
+          1. This portable edition already bundles the official pinned Hashcat release (v8.1.0, MIT license, SHA-256 verified). Extract the entire archive and launch NaiwaHashKey.exe for out-of-the-box local GPU/CPU acceleration.
+          2. To upgrade or replace Hashcat later, extract a newer official release into this hashcat/ folder:
              - Directly inside: hashcat/hashcat.exe (along with OpenCL/, modules/, hashcat-*.dll, etc.)
-             - Or inside one subfolder: hashcat/hashcat-8.1.0/hashcat.exe
+             - Or inside one subfolder: hashcat/hashcat-x.y.z/hashcat.exe
              NaiwaHashKey.exe automatically detects both layouts on startup.
-          3. If hashcat is already on your system PATH, it will also be detected automatically.
-          4. Without Hashcat, the built-in offline CPU worker and remote Linux GPU node mode still work out of the box.
+          3. Note: Extract the entire .zip to a regular folder before running NaiwaHashKey.exe.
           EOF
             (cd portable-stage && 7z a -tzip "../release-assets/${STAGE_NAME}.zip" "${STAGE_NAME}" >/dev/null)
           else

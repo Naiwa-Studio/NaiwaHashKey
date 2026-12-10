@@ -29,8 +29,10 @@ export async function oneClickExtractArchive(params: {
   if (isTauriDesktop() && nativePath) {
     try {
       const outDir = await invoke<string>("extract_archive_with_password", {
-        archivePath: nativePath,
-        password,
+        request: {
+          archivePath: nativePath,
+          passphrase: password,
+        },
       });
       return { ok: true, message: `已自动解压并打开目录：${outDir}` };
     } catch (err) {
